@@ -995,8 +995,8 @@ fn search_gpu_with_backend(
         ));
     }
     // GPU PBKDF2 leaves key/address derivation on the host. GPU-only searches
-    // use the configured CPU pool; Hybrid uses an independently tuned result
-    // pool in addition to the full CPU search pool.
+    // use the configured CPU pool; Hybrid divides its CPU worker budget between
+    // random CPU search and GPU-result processing.
     let check_pool = if hybrid_lane {
         if hybrid_gpu_result_workers > 0 {
             Some(build_search_pool_with_threads(hybrid_gpu_result_workers)?)
@@ -1384,35 +1384,38 @@ fn hybrid_schedules(cfg: &SearchConfig) -> Vec<HybridSchedule> {
 }
 
 #[cfg(feature = "gpu")]
-fn hybrid_schedules_for_workers(cpu_workers: usize) -> Vec<HybridSchedule> {
+fn hybrid_schedules_for_workers(cpu_worker_budget: usize) -> Vec<HybridSchedule> {
     use std::collections::BTreeSet;
 
-    let cpu_workers = cpu_workers.clamp(1, MAX_SEARCH_THREADS);
+    let cpu_worker_budget = cpu_worker_budget.clamp(1, MAX_SEARCH_THREADS);
     let mut result_worker_counts = BTreeSet::new();
-    if cpu_workers <= 16 {
-        result_worker_counts.extend(1..=cpu_workers);
+    if cpu_worker_budget == 1 {
+        // A one-thread system has no valid split that gives both lanes a
+        // worker. Keep the explicit Hybrid fallback available with one each.
+        result_worker_counts.insert(1);
+    } else if cpu_worker_budget <= 16 {
+        result_worker_counts.extend(1..cpu_worker_budget);
     } else {
-        // Probe the full range for small CPUs. For larger machines, use a
-        // logarithmic sweep plus balanced fractions so calibration time grows
-        // with log(thread count), not with every possible pool size.
-        let mut count = 1usize;
-        while count < cpu_workers {
-            result_worker_counts.insert(count);
-            count = count.saturating_mul(2);
-        }
-        result_worker_counts.insert(cpu_workers);
-        for numerator in [1usize, 2, 3] {
-            result_worker_counts.insert(cpu_workers.saturating_mul(numerator).div_ceil(4));
-        }
+        // Probe representative splits on larger machines while keeping the
+        // combined CPU worker count within the configured thread budget.
+        result_worker_counts.insert(1);
+        result_worker_counts.insert(cpu_worker_budget.div_ceil(4));
+        result_worker_counts.insert(cpu_worker_budget.div_ceil(2));
+        result_worker_counts.insert(cpu_worker_budget.saturating_mul(3).div_ceil(4));
+        result_worker_counts.insert(cpu_worker_budget - 1);
+        result_worker_counts.retain(|count| *count > 0 && *count < cpu_worker_budget);
     }
 
     result_worker_counts
         .into_iter()
         .map(|gpu_result_workers| HybridSchedule {
-            // The CPU search always retains its complete configured worker
-            // pool. GPU-result workers are additional CPU workers and are
-            // tuned separately; GPU PBKDF2 runs on the device itself.
-            cpu_workers,
+            // CPU search and GPU-result processing share the configured CPU
+            // worker budget, avoiding the previous N + 1..2N oversubscription.
+            cpu_workers: if cpu_worker_budget == 1 {
+                1
+            } else {
+                cpu_worker_budget - gpu_result_workers
+            },
             gpu_result_workers,
         })
         .collect()
@@ -3395,7 +3398,7 @@ fn search_hybrid_with_preferred_gpu(
             return search_cpu(cfg, counter, progress);
         };
         let backend_order = hybrid_gpu_backend_order(preferred_gpu);
-        let worker_policy = "the CPU search retains all configured workers; GPU-result processing uses an independently tuned CPU pool";
+        let worker_policy = "CPU worker pools share the configured thread budget when multiple workers are available";
         log_after_clearing_live_status(format_args!(
             "hybrid mode: CPU search workers={} + GPU-result CPU workers={}; {}; GPU fallback order={}",
             schedule.cpu_workers,
@@ -3519,7 +3522,7 @@ mod tests {
 
     #[cfg(feature = "gpu")]
     #[test]
-    fn hybrid_profiles_keep_all_cpu_search_workers_and_tune_gpu_result_workers() {
+    fn hybrid_profiles_split_the_cpu_worker_budget_between_both_lanes() {
         let one_thread = hybrid_schedules_for_workers(1);
         assert_eq!(one_thread.len(), 1);
         assert_eq!(one_thread[0].cpu_workers, 1);
@@ -3531,19 +3534,26 @@ mod tests {
                 .iter()
                 .map(|schedule| (schedule.cpu_workers, schedule.gpu_result_workers))
                 .collect::<Vec<_>>(),
-            vec![(4, 1), (4, 2), (4, 3), (4, 4)]
+            vec![(3, 1), (2, 2), (1, 3)]
+        );
+        assert!(
+            four_threads
+                .iter()
+                .all(|schedule| schedule.cpu_workers + schedule.gpu_result_workers <= 4)
         );
 
         let thirty_two_threads = hybrid_schedules_for_workers(32);
         assert!(thirty_two_threads.iter().all(|schedule| {
-            schedule.cpu_workers == 32 && (1..=32).contains(&schedule.gpu_result_workers)
+            schedule.cpu_workers >= 1
+                && schedule.gpu_result_workers >= 1
+                && schedule.cpu_workers + schedule.gpu_result_workers <= 32
         }));
         assert!(thirty_two_threads.len() > 2);
-        assert!(thirty_two_threads.len() < 32);
+        assert!(thirty_two_threads.len() < 16);
         assert!(
             thirty_two_threads
                 .iter()
-                .any(|schedule| schedule.gpu_result_workers == 32)
+                .any(|schedule| schedule.cpu_workers == 1 && schedule.gpu_result_workers == 31)
         );
     }
 

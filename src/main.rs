@@ -78,7 +78,7 @@ struct Cli {
         long,
         global = true,
         default_value_t = 0,
-        help = "CPU search workers (0 = all available logical threads); Hybrid keeps this full CPU pool and independently tunes CPU workers that process GPU results"
+        help = "CPU workers (0 = all available logical threads); Hybrid tunes the split between CPU search and GPU-result processing"
     )]
     threads: usize,
     #[arg(
@@ -675,6 +675,8 @@ fn format_elapsed(duration: Duration) -> String {
     format_duration_dhms(duration)
 }
 
+const LIVE_RATE_WINDOW: Duration = Duration::from_secs(5);
+
 fn spawn_progress_reporter(
     progress: Arc<SearchProgress>,
     stop: Arc<AtomicBool>,
@@ -684,7 +686,7 @@ fn spawn_progress_reporter(
         if !std::io::stderr().is_terminal() {
             return 0;
         }
-        let mut samples = VecDeque::<(Instant, u64, u64, u64)>::with_capacity(12);
+        let mut samples = VecDeque::<(Instant, u64, u64, u64)>::with_capacity(24);
         let mut last_line_width = 0usize;
         loop {
             std::thread::sleep(Duration::from_millis(250));
@@ -703,8 +705,7 @@ fn spawn_progress_reporter(
             }
             samples.push_back((now, checked, cpu_candidates, gpu_candidates));
             while samples.len() > 2
-                && now.duration_since(samples.front().expect("sample exists").0)
-                    > Duration::from_secs(2)
+                && now.duration_since(samples.front().expect("sample exists").0) > LIVE_RATE_WINDOW
             {
                 samples.pop_front();
             }
@@ -832,7 +833,7 @@ fn format_live_status(status: LiveStatus<'_>) -> String {
         max_width,
     } = status;
     let full = format!(
-        "{checked} checked | {recent_rate:.0}/s (avg {average_rate:.0}) | CPU {cpu_candidates} ({cpu_rate:.0}/s) + GPU {gpu_candidates} ({gpu_rate:.0}/s) | elapsed {elapsed} | mean total {expected_total} | GPU {gpu_status}"
+        "{checked} checked | recent 5s {recent_rate:.0}/s (avg {average_rate:.0}) | CPU {cpu_candidates} ({cpu_rate:.0}/s) + GPU {gpu_candidates} ({gpu_rate:.0}/s) | elapsed {elapsed} | mean total {expected_total} | GPU {gpu_status}"
     );
     if full.len() <= max_width {
         return full;

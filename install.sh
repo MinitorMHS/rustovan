@@ -4,6 +4,7 @@ set -Eeuo pipefail
 
 readonly REPOSITORY="MinitorMHS/rustovan"
 readonly API_ROOT="https://api.github.com/repos/${REPOSITORY}"
+readonly GPG_FINGERPRINT="84DFC9C3078E159F6C9F7BB7F27FC2AAA2FB6728"
 readonly WRAPPER_MARKER="# managed by rustovan installer"
 readonly PROFILE_START="# >>> rustovan installer >>>"
 readonly PROFILE_END="# <<< rustovan installer <<<"
@@ -31,6 +32,9 @@ installer. Run `rustovan --help` from a new terminal after installation.
 The repository is private unless its owner makes it public. For a private
 repository, set RUSTOVAN_GITHUB_TOKEN (or GH_TOKEN/GITHUB_TOKEN) to a token with
 read access to releases. Never paste a token into this script or commit it.
+
+Install/update also requires GnuPG (`gpg`) to verify the signed checksum
+manifest against Rustovan's pinned release-key fingerprint.
 HELP
   exit 0
 fi
@@ -148,6 +152,11 @@ if [[ "$action" == uninstall ]]; then
   fi
   printf 'Rustovan uninstall finished. Open a new terminal to refresh PATH.\n'
   exit 0
+fi
+
+if ! command -v gpg >/dev/null 2>&1; then
+  echo 'GnuPG (gpg) is required to verify Rustovan release signatures. Install GnuPG and run the installer again.' >&2
+  exit 1
 fi
 
 os_name="$(uname -s)"
@@ -326,8 +335,57 @@ fetch_asset() {
   [[ -s "$destination" ]] || { echo 'Downloaded release asset is empty.' >&2; return 1; }
 }
 
+verify_release_manifest() {
+  local manifest="$1" signature="$2" key_json="$temp_root/release-signing-key.json"
+  local key_file="$temp_root/release-signing-key.asc" import_log="$temp_root/gpg-import.log"
+  local status_file="$temp_root/gpg-status.txt" verify_log="$temp_root/gpg-verify.log"
+  local key_json_url="$API_ROOT/contents/release-signing-key.asc?ref=main"
+  local primary_fingerprint
+
+  if ! api_get "$key_json_url" > "$key_json"; then
+    echo 'Could not retrieve the pinned Rustovan public signing key from the repository.' >&2
+    return 1
+  fi
+  if ! python3 -c 'import base64,json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); assert d.get("encoding")=="base64"; sys.stdout.buffer.write(base64.b64decode("".join(d["content"].split()),validate=True))' "$key_json" > "$key_file"; then
+    echo 'The repository signing-key response was not valid base64 content.' >&2
+    return 1
+  fi
+
+  mkdir -m 700 "$temp_root/gnupg"
+  if ! gpg --no-options --batch --homedir "$temp_root/gnupg" --import "$key_file" > /dev/null 2> "$import_log"; then
+    echo 'Could not import the Rustovan public signing key.' >&2
+    return 1
+  fi
+  if ! primary_fingerprint="$(gpg --no-options --batch --homedir "$temp_root/gnupg" --with-colons --fingerprint --list-keys 2> "$import_log" | awk -F: -v expected="$GPG_FINGERPRINT" '$1 == "pub" { primaries++; pending=1; next } $1 == "sub" { pending=0; next } $1 == "fpr" && pending { actual=toupper($10); if (actual == expected) matched++; pending=0 } END { if (primaries != 1 || matched != 1) exit 1; print actual }')"; then
+    echo 'The imported public key does not have the pinned Rustovan primary fingerprint.' >&2
+    return 1
+  fi
+  if [[ "$primary_fingerprint" != "$GPG_FINGERPRINT" ]]; then
+    echo 'The imported public key fingerprint does not match the installer pin.' >&2
+    return 1
+  fi
+
+  if ! gpg --no-options --batch --homedir "$temp_root/gnupg" --status-fd 1 --verify "$signature" "$manifest" > "$status_file" 2> "$verify_log"; then
+    echo 'OpenPGP verification of SHA256SUMS.txt failed.' >&2
+    return 1
+  fi
+  if ! awk -v expected="$GPG_FINGERPRINT" '$1 == "[GNUPG:]" && $2 == "VALIDSIG" && (toupper($3) == expected || (NF >= 12 && toupper($12) == expected)) { valid++ } END { exit valid != 1 }' "$status_file"; then
+    echo 'SHA256SUMS.txt was not signed by the pinned Rustovan release key.' >&2
+    return 1
+  fi
+  printf 'Verified signed release manifest using %s.\n' "$GPG_FINGERPRINT"
+}
+
 checksum_file="$temp_root/SHA256SUMS.txt"
 fetch_asset "$checksums_asset_id" "$checksum_file"
+signature_asset_id="$(find_asset_id SHA256SUMS.txt.asc)"
+if [[ -z "$signature_asset_id" ]]; then
+  printf 'Latest release %s has no SHA256SUMS.txt.asc signature; refusing an unsigned release.\n' "$tag" >&2
+  exit 1
+fi
+signature_file="$temp_root/SHA256SUMS.txt.asc"
+fetch_asset "$signature_asset_id" "$signature_file"
+verify_release_manifest "$checksum_file" "$signature_file"
 package_sha="$(awk -v name="$archive_name" '$2==name || $2=="*" name { print tolower($1); exit }' "$checksum_file")"
 if [[ ! "$package_sha" =~ ^[a-f0-9]{64}$ ]]; then
   printf 'No valid SHA-256 entry for %s in the release manifest.\n' "$archive_name" >&2

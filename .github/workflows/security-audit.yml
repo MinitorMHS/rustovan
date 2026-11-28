@@ -35,9 +35,12 @@ jobs:
       - name: Install cargo-audit
         run: cargo +stable install cargo-audit --locked --version 0.22.2
 
-      # cargo-audit scans Cargo.lock without Cargo feature resolution. The
-      # remaining exception is an unmaintained TOML parser pulled in only by
-      # age's i18n procedural-macro/build tooling; default releases omit age.
-      # Do not ignore cryptographic advisories: the age git pin is updated.
-      - name: Audit locked dependencies for default releases
-        run: cargo +stable audit --file Cargo.lock --ignore RUSTSEC-2026-0374 --deny warnings
+      # cargo-audit scans every package recorded in Cargo.lock, including
+      # optional dependencies that default releases do not build. The two
+      # ignored advisories are maintenance-only notices with no patched release:
+      # basic-toml is in optional age i18n tooling, and chrono is transitive
+      # through ton -> serde-aux. Keep vulnerability and unsoundness advisories
+      # denied; upgrade the affected dependency versions instead of suppressing
+      # those findings.
+      - name: Audit all locked Rust dependencies
+        run: cargo +stable audit --file Cargo.lock --ignore RUSTSEC-2026-0374 --ignore RUSTSEC-2026-0543 --deny warnings

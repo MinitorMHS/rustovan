@@ -1,12 +1,14 @@
 use anyhow::{Result, anyhow};
 use bip39::Mnemonic;
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
+use pbkdf2::pbkdf2_hmac;
 use sha2::Sha512;
 use unicode_normalization::UnicodeNormalization;
 use zeroize::{Zeroize, Zeroizing};
 
 type HmacSha512 = Hmac<Sha512>;
+const BIP39_PBKDF2_ROUNDS: u32 = 2048;
 
 /// Normalize a BIP39 passphrase to NFKD before GPU PBKDF2.
 /// ASCII callers can bypass this because NFKD leaves ASCII unchanged.
@@ -25,7 +27,18 @@ pub fn derive_bip39_seed(mnemonic: &Mnemonic, passphrase: &str) -> Zeroizing<[u8
     let normalized_passphrase = normalized
         .as_ref()
         .map_or(passphrase, |value| value.as_str());
-    Zeroizing::new(mnemonic.to_seed_normalized(normalized_passphrase))
+    // Use runtime-dispatched RustCrypto SHA-512 here instead of bip39's
+    // portable bitcoin_hashes implementation; sha2 keeps a software fallback.
+    let mnemonic_phrase = Zeroizing::new(mnemonic.to_string());
+    let salt = Zeroizing::new(format!("mnemonic{normalized_passphrase}"));
+    let mut seed = Zeroizing::new([0u8; 64]);
+    pbkdf2_hmac::<Sha512>(
+        mnemonic_phrase.as_bytes(),
+        salt.as_bytes(),
+        BIP39_PBKDF2_ROUNDS,
+        &mut seed[..],
+    );
+    seed
 }
 
 /// Derive the TON SLIP-0010 Ed25519 private key from a BIP39 seed.

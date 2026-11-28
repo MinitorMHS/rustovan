@@ -8,6 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $Repository = 'MinitorMHS/rustovan'
 $ApiRoot = "https://api.github.com/repos/$Repository"
+$GpgFingerprint = '84DFC9C3078E159F6C9F7BB7F27FC2AAA2FB6728'
 $InstallRoot = Join-Path $env:LOCALAPPDATA 'Programs\Rustovan'
 $BinDirectory = Join-Path $InstallRoot 'bin'
 $Executable = Join-Path $BinDirectory 'rustovan.exe'
@@ -30,6 +31,9 @@ entry this installer added. Open a new terminal after installation, then run
 For a private repository, authenticate with `gh auth login` or set
 RUSTOVAN_GITHUB_TOKEN (or GH_TOKEN/GITHUB_TOKEN) to a token with release read
 access. Do not put a token in this script or commit one to source control.
+
+Install/update also requires GnuPG (`gpg.exe`) to verify the signed checksum
+manifest against Rustovan's pinned release-key fingerprint.
 '@ | Write-Output
 }
 
@@ -54,6 +58,20 @@ function Get-ApiHeaders([string] $Token, [string] $Accept = 'application/vnd.git
     }
     if (-not [string]::IsNullOrWhiteSpace($Token)) { $headers.Authorization = "Bearer $Token" }
     return $headers
+}
+
+function Find-GpgExecutable {
+    $command = Get-Command gpg.exe -CommandType Application -ErrorAction SilentlyContinue
+    if ($null -ne $command) { return $command.Source }
+    $roots = @($env:ProgramFiles, [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    foreach ($root in $roots) {
+        foreach ($relativePath in @('GnuPG\bin\gpg.exe', 'Gpg4win\bin\gpg.exe')) {
+            $candidate = Join-Path $root $relativePath
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+        }
+    }
+    return $null
 }
 
 function Test-ReparsePoint([string] $Path) {
@@ -103,6 +121,67 @@ function Save-ReleaseAsset([long] $AssetId, [string] $Destination, [string] $Tok
     }
 }
 
+function Verify-ReleaseManifest([string] $ManifestPath, [string] $SignaturePath, [string] $Token, [string] $TempRoot) {
+    $gpgPath = $script:GpgExecutable
+    if ([string]::IsNullOrWhiteSpace($gpgPath)) { throw 'GnuPG (gpg.exe) is required to verify Rustovan release signatures. Install GnuPG for Windows, then run the installer again.' }
+
+    $gpgHome = Join-Path $TempRoot 'gnupg'
+    $keyPath = Join-Path $TempRoot 'release-signing-key.asc'
+    $importLog = Join-Path $TempRoot 'gpg-import.log'
+    $listLog = Join-Path $TempRoot 'gpg-list.log'
+    $verifyLog = Join-Path $TempRoot 'gpg-verify.log'
+    New-Item -ItemType Directory -Path $gpgHome | Out-Null
+
+    try {
+        $keyResponse = Invoke-RestMethod -Uri "$ApiRoot/contents/release-signing-key.asc?ref=main" -Headers (Get-ApiHeaders $Token) -Method Get
+    } catch {
+        throw "Could not retrieve Rustovan's pinned public signing key from the repository. Details: $($_.Exception.Message)"
+    }
+    if ($keyResponse.encoding -cne 'base64' -or [string]::IsNullOrWhiteSpace($keyResponse.content)) {
+        throw 'The repository signing-key response is not base64 file content.'
+    }
+    try {
+        $keyBytes = [Convert]::FromBase64String(($keyResponse.content -replace '\s', ''))
+        [IO.File]::WriteAllBytes($keyPath, $keyBytes)
+    } catch {
+        throw 'The repository signing-key response contains invalid base64.'
+    }
+
+    $null = & $gpgPath --no-options --batch --homedir $gpgHome --import $keyPath 2> $importLog
+    if ($LASTEXITCODE -ne 0) { throw 'Could not import Rustovan public signing key.' }
+
+    $keyInfo = @(& $gpgPath --no-options --batch --homedir $gpgHome --with-colons --fingerprint --list-keys 2> $listLog)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the imported Rustovan public signing key.' }
+    $primaryFingerprints = [System.Collections.Generic.List[string]]::new()
+    $awaitPrimaryFingerprint = $false
+    foreach ($line in $keyInfo) {
+        $fields = [string]$line -split ':'
+        if ($fields[0] -ceq 'pub') { $awaitPrimaryFingerprint = $true; continue }
+        if ($fields[0] -ceq 'sub') { $awaitPrimaryFingerprint = $false; continue }
+        if ($fields[0] -ceq 'fpr' -and $awaitPrimaryFingerprint) {
+            $primaryFingerprints.Add($fields[9].ToUpperInvariant())
+            $awaitPrimaryFingerprint = $false
+        }
+    }
+    if ($primaryFingerprints.Count -ne 1 -or $primaryFingerprints[0] -cne $GpgFingerprint) {
+        throw 'The imported public key does not match the pinned Rustovan primary fingerprint.'
+    }
+
+    $statusLines = @(& $gpgPath --no-options --batch --homedir $gpgHome --status-fd 1 --verify $SignaturePath $ManifestPath 2> $verifyLog)
+    if ($LASTEXITCODE -ne 0) { throw 'OpenPGP verification of SHA256SUMS.txt failed.' }
+    $validSignatures = 0
+    foreach ($line in $statusLines) {
+        $fields = ([string]$line).Trim() -split '\s+'
+        if ($fields.Count -lt 3 -or $fields[0] -cne '[GNUPG:]' -or $fields[1] -cne 'VALIDSIG') { continue }
+        $signerFingerprint = $fields[2].ToUpperInvariant()
+        $primaryFingerprint = ''
+        if ($fields.Count -ge 12) { $primaryFingerprint = $fields[11].ToUpperInvariant() }
+        if ($signerFingerprint -ceq $GpgFingerprint -or $primaryFingerprint -ceq $GpgFingerprint) { $validSignatures++ }
+    }
+    if ($validSignatures -ne 1) { throw 'SHA256SUMS.txt was not signed by the pinned Rustovan release key.' }
+    Write-Host "Verified signed release manifest using $GpgFingerprint."
+}
+
 function Ensure-UserPathEntry([string] $Directory) {
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     if ($null -eq $userPath) { $userPath = '' }
@@ -149,6 +228,11 @@ if ($Action -eq 'uninstall') {
     }
     Write-Host 'Rustovan uninstall finished. Open a new terminal to refresh PATH.'
     exit 0
+}
+
+$script:GpgExecutable = Find-GpgExecutable
+if ([string]::IsNullOrWhiteSpace($script:GpgExecutable)) {
+    throw 'GnuPG (gpg.exe) is required to verify Rustovan release signatures. Install GnuPG for Windows, then run the installer again.'
 }
 
 if ($PSVersionTable.PSVersion.Major -lt 5) { throw 'PowerShell 5.1 or newer is required.' }
@@ -200,11 +284,16 @@ try {
         $archiveEntryName = 'ton-vanity-rust.exe'
     }
     $checksumAsset = Get-Asset $release 'SHA256SUMS.txt'
+    $signatureAsset = Get-Asset $release 'SHA256SUMS.txt.asc'
     if ($null -eq $archiveAsset) { throw "Latest release $tag does not contain $archiveName." }
     if ($null -eq $checksumAsset) { throw "Latest release $tag has no SHA256SUMS.txt; refusing an unverifiable download." }
+    if ($null -eq $signatureAsset) { throw "Latest release $tag has no SHA256SUMS.txt.asc; refusing an unsigned release." }
 
     $checksumPath = Join-Path $tempRoot 'SHA256SUMS.txt'
     Save-ReleaseAsset ([long]$checksumAsset.id) $checksumPath $token $tempRoot
+    $signaturePath = Join-Path $tempRoot 'SHA256SUMS.txt.asc'
+    Save-ReleaseAsset ([long]$signatureAsset.id) $signaturePath $token $tempRoot
+    Verify-ReleaseManifest $checksumPath $signaturePath $token $tempRoot
     $expectedHash = $null
     foreach ($line in Get-Content -LiteralPath $checksumPath) {
         if ($line -match '^(?<hash>[0-9a-fA-F]{64})\s+\*?(?<name>.+)$' -and $Matches.name -ceq $archiveName) {

@@ -11,35 +11,22 @@
 [![Last Commit](https://img.shields.io/github/last-commit/MinitorMHS/rustovan)](https://github.com/MinitorMHS/rustovan/commits/main)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 
-**Search newly generated TON wallets for a matching address.**
-
-CPU-first wallet derivation with optional GPU-assisted PBKDF2
-acceleration.
+<h1>Search newly generated TON wallets for a matching address</h1>
+<p>CPU-first wallet derivation with optional GPU-assisted PBKDF2 acceleration.</p>
 </div>
 
-> [!WARNING] **Under development --- not production-certified.**
-> Review the [current readiness status](STATUS.md), [validation
-> requirements](docs/validation.md), and [security policy](SECURITY.md)
-> before relying on this project with funds. This README does not
-> certify the implementation as secure.
-
-## Overview
-
-Rustovan is a command-line tool that searches newly generated 12-word
-English BIP39 mnemonics for TON wallet addresses matching a prefix,
-suffix, or exact address.
-
-It supports CPU search and optional GPU-assisted PBKDF2 acceleration.
-Wallet derivation, TON address construction, and address matching remain
-on the CPU.
+> [!WARNING] Rustovan is under active development and has not received an
+> independent security audit. Review the [security policy](SECURITY.md) and
+> [wallet recovery guidance](docs/validation.md) before using a generated
+> wallet.
 
 ## Contents
 
--   [Features](#features)
--   [How it works](#how-it-works)
 -   [Requirements](#requirements)
 -   [Installation](#installation)
 -   [Quick start](#quick-start)
+-   [Features](#features)
+-   [How it works](#how-it-works)
 -   [Use cases](#use-cases)
 -   [Search options](#search-options)
 -   [Backends and tuning](#backends-and-tuning)
@@ -47,59 +34,16 @@ on the CPU.
 -   [Secret handling](#secret-handling)
 -   [Build from source](#build-from-source)
 -   [Release binaries](#release-binaries)
--   [Development and validation](#development-and-validation)
 -   [Documentation](#documentation)
 -   [License](#license)
 
-## Features
-
-  -----------------------------------------------------------------------
-  Category                            Capabilities
-  ----------------------------------- -----------------------------------
-  **Wallet contracts**                V1R1--V5R1/W5 and Telegram WalletTg
-
-  **Wallet derivation**               BIP39 12-word mnemonics and TON
-                                      SLIP-0010 Ed25519 derivation
-
-  **Address formats**                 Mainnet and testnet; bounceable and
-                                      non-bounceable friendly formats
-
-  **Search criteria**                 Repeatable prefix, suffix, and
-                                      exact-address criteria
-
-  **Match modes**                     `all` and `any`
-
-  **Compute backends**                CPU, GPU-assisted, Hybrid, and
-                                      Auto; availability depends on
-                                      platform and driver
-
-  **Operations**                      Optional background daemon and
-                                      multi-device search
-
-  **Encrypted export**                Optional age-encrypted output
-                                      builds
-  -----------------------------------------------------------------------
-
-## How it works
-
-<div align="center">
-<img src="assets/search-pipeline.svg" alt="Rustovan search pipeline. GPU acceleration is limited to PBKDF2; wallet derivation and address matching run on the CPU." width="100%">
-</div>
-
-The CPU is the correctness reference. GPU backends accelerate **PBKDF2
-only**. Key derivation, public-key generation, wallet construction,
-address encoding, and matching run on the CPU.
-
-Any match found through a GPU-assisted route is re-derived on the CPU
-before the wallet is returned.
-
 ## Requirements
 
--   **Windows:** PowerShell 5.1 or newer and an internet connection.
--   **Linux, macOS, and Termux:** Bash, `curl`, Python 3, and `tar`.
+-   **Windows:** PowerShell 5.1 or newer, GnuPG (`gpg.exe`), and an internet connection. The installer checks `PATH` and standard Program Files locations for GnuPG.
+-   **Linux, macOS, and Termux:** Bash, GnuPG (`gpg`), `curl`, Python 3, and `tar`.
     Package verification also requires `sha256sum` or `shasum`.
 -   **Termux dependencies:** install the required utilities with
-    `pkg install curl python tar coreutils`.
+    `pkg install curl python tar coreutils gnupg`.
 
 The installer downloads the package matching your operating system and
 architecture from the latest GitHub release.
@@ -107,9 +51,9 @@ architecture from the latest GitHub release.
 ## Installation
 
 The installers download the appropriate package from the latest stable
-GitHub release, verify it against the release's `SHA256SUMS.txt`
-manifest, and add `rustovan` to your user `PATH`. Administrator
-privileges are not required.
+GitHub release, verify the detached OpenPGP signature on `SHA256SUMS.txt`,
+check the package hash from that signed manifest, and add `rustovan` to your
+user `PATH`. Administrator privileges are not required.
 
 ### Linux, macOS, and Termux
 
@@ -143,8 +87,9 @@ The installer places the executable in:
 
 ### Update
 
-Run the same installation command again. The installer checks release
-metadata and local hashes before downloading and installing an update.
+Run the same installation command again. The installer verifies the release
+signature and package hash before installing an update. It verifies the
+signature even when that release is already installed.
 
 The `rustovan` command does not check for updates when it runs.
 
@@ -164,12 +109,15 @@ Windows PowerShell:
 
 ### Installation security
 
-The installer checks the package against the SHA-256 manifest published
-in the same release. New releases from the workflow publish a detached
-OpenPGP signature for that manifest after release signing is configured.
-The installer does not yet verify the signature automatically; manual
-signature verification requires the release public key and a fingerprint
-obtained independently of the release assets.
+The installer requires GnuPG. It fetches the public certificate from the
+repository, checks its primary fingerprint against the installer pin
+`84DFC9C3078E159F6C9F7BB7F27FC2AAA2FB6728`, verifies
+`SHA256SUMS.txt.asc`, then checks the selected archive against the signed
+manifest. Missing signatures, an unexpected signer, invalid hashes, or a
+missing GnuPG executable make installation stop. This protects release
+downloads when the installer source and pinned fingerprint are trusted; it
+does not protect a machine where the installer, operating system, or GnuPG
+executable is compromised.
 
 The commands above execute the current installer from the repository's
 `main` branch. Review [install.sh](install.sh) or
@@ -222,6 +170,25 @@ whether a BIP39 passphrase was set. It never stores the passphrase itself;
 when `bip39_passphrase_set=true`, you must keep the exact passphrase with
 your recovery backup. The export also records the format of the 32-byte
 Ed25519 private-key seed in hexadecimal.
+
+## Features
+
+- Wallet contracts V1R1–V5R1/W5 and WalletTg
+- 12-word BIP39 mnemonics and TON SLIP-0010 Ed25519 derivation
+- Mainnet/testnet and bounceable/non-bounceable friendly addresses
+- Repeatable prefix, suffix, and exact-address criteria with `all` and `any` match modes
+- CPU, GPU-assisted, Hybrid, and Auto search backends
+- Optional background daemon, multi-device search, and age-encrypted output builds
+
+## How it works
+
+<div align="center">
+<img src="assets/search-pipeline.svg" alt="Rustovan search pipeline. GPU acceleration is limited to PBKDF2; wallet derivation and address matching run on the CPU." width="100%">
+</div>
+
+GPU backends accelerate PBKDF2 only. Candidate generation, key derivation,
+public-key generation, wallet construction, address encoding, and matching
+run on the CPU. GPU-assisted matches are re-derived on the CPU before return.
 
 ## Use cases
 
@@ -380,8 +347,8 @@ candidates, and does not save wallet credentials. Measurements are
 estimates: device load and thermal state can change which route is
 fastest.
 
-See the [validation notes](docs/validation.md) for hardware-specific
-results and remaining checks.
+See [wallet compatibility and recovery](docs/validation.md) before
+importing a generated phrase into another wallet app.
 
 ### Useful diagnostic commands
 
@@ -403,9 +370,13 @@ rustovan gpu-self-test --backend opengl
 
 Multi-device search is not implemented for Direct3D 11 or CUDA.
 
-Hybrid mode keeps the configured CPU search pool and tunes a separate
-CPU pool for processing GPU results. As a result, the total CPU worker
-count can exceed `--threads`.
+Multi-GPU scheduling is implemented, but a physical multi-GPU search has
+not yet been tested.
+
+Hybrid mode benchmarks CPU-search and GPU-result worker splits within the
+configured `--threads` budget. With a one-thread budget, it assigns one worker
+to each lane so both can run. This avoids the previous CPU oversubscription
+on multi-thread systems, which could make other applications feel unresponsive.
 
 ## Background daemon
 
@@ -511,17 +482,10 @@ cargo build --release --locked --no-default-features --features cpu
 
 ### Termux / Android
 
-Termux is not limited to CPU mode. A native default-feature build
-includes the same GPU backend features as other default builds; whether
-a backend can run depends on the phone's GPU driver and runtime.
+Termux can build the default GPU-enabled configuration. Whether a
+backend runs depends on the phone's GPU driver and runtime.
 
-This project has been exercised with Vulkan and OpenGL on Termux. The
-GitHub Actions Android ARM64 artifact uses the default Cargo feature set
-as well, plus `android-cross` for its Android OpenSSL build.
-
-The release binary targets Android API 30 (Android 11) because the
-Android linker needs `renameat2`; it will not run on older Android
-releases. The workflow cannot verify GPU runtime behavior on a phone.
+The release binary targets Android API 30 (Android 11) and newer.
 
 Install native dependencies first:
 
@@ -544,15 +508,18 @@ cargo build --release --locked --features cuda
 ## Release binaries
 
 Download the package for your operating system and architecture from
-[GitHub Releases](https://github.com/MinitorMHS/rustovan/releases). Releases
-created after release signing is configured include `SHA256SUMS.txt` and
-the detached signature `SHA256SUMS.txt.asc`.
+[GitHub Releases](https://github.com/MinitorMHS/rustovan/releases). The
+v0.3.0 release includes `SHA256SUMS.txt` and the detached signature
+`SHA256SUMS.txt.asc`.
 
-After importing the Rustovan release public key, check its full
-fingerprint against a value published through a separate trusted channel.
-Then verify the manifest signature and the package checksum:
+To verify a release manually, import the public certificate from
+[`release-signing-key.asc`](release-signing-key.asc) and check that GnuPG
+reports the pinned primary fingerprint above. Then verify the manifest
+signature and package checksum:
 
 ``` sh
+gpg --import release-signing-key.asc
+gpg --fingerprint 84DFC9C3078E159F6C9F7BB7F27FC2AAA2FB6728
 gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
 sha256sum --check SHA256SUMS.txt
 ```
@@ -575,63 +542,16 @@ cross-target builds use the `cross-openssl` feature to build OpenSSL for
 their target. Android uses `android-cross` and targets Android API 30 or
 newer. Other targets use Cargo's default backend features.
 
-Backend availability still depends on the target OS, GPU, and runtime
-libraries. Android GPU runtime behavior requires testing on physical
-devices.
-
-### Publishing a release (maintainers)
-
-To build and publish a release, run [Build and release
-binaries](.github/workflows/release.yml) manually from GitHub Actions
-and set `tag_name` to an unused stable version tag, such as `v1.0.0`.
-
-The workflow stamps the version into `Cargo.toml` and `Cargo.lock` in
-its temporary runner checkout before compiling. This makes
-`rustovan --version` report the release version without changing the
-repository's committed files.
-
-Set `publish_release: false` to build and upload platform artifacts
-without creating a GitHub release. GitHub Actions must be allowed to
-create releases with `contents: write` when publishing.
-
-The published v0.1.0 release predates the expanded build matrix and the
-`rustovan` executable name. Its archives use the older `ton-vanity-rust`
-name and cover Windows x86_64, Linux x86_64 and ARM64, macOS x86_64 and
-ARM64, and Android ARM64. The installer recognizes those legacy archive
-names and installs the executable as `rustovan`. A new release is needed
-to publish the expanded target matrix under the renamed project.
-
-## Development and validation
-
-Run the project tests and formatting checks:
-
-``` sh
-cargo test --locked
-cargo fmt --all -- --check
-cargo check --locked
-```
-
-The CI workflow also checks the CPU-only build, compiles the default
-configuration, runs an independent TON address cross-check, and builds
-release binaries.
-
-GPU runtime correctness still requires `gpu-self-test` on the target
-device and driver. The [validation guide](docs/validation.md) lists
-current checks; [STATUS.md](STATUS.md) tracks platform coverage and
-production-readiness gaps.
+Backend availability depends on the target OS, GPU, and runtime
+libraries.
 
 ## Documentation
 
--   [Wallet contract registry](contracts/registry.md)
--   [Production-readiness plan](RELEASE_PLAN.md)
--   [Build notes](BUILD_NOTES.md)
--   [Validation strategy](docs/validation.md)
--   [GPU roadmap](docs/gpu-roadmap.md)
--   [Shader kernel notes](shaders/README.md)
--   [CUDA backend notes](cuda/README.md)
+-   [Wallet compatibility and recovery](docs/validation.md)
+-   [Supported wallet contracts](contracts/registry.md)
 -   [Dependency license inventory](docs/dependency-license-inventory.md)
 -   [Security policy](SECURITY.md)
--   [Current readiness status](STATUS.md)
+-   [Project status and limitations](STATUS.md)
 
 ## License
 
