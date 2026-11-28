@@ -454,24 +454,35 @@ fn limit_error(cfg: &SearchConfig) -> anyhow::Error {
     }
 }
 
+fn atomic_update<F>(counter: &AtomicU64, mut update: F) -> Option<u64>
+where
+    F: FnMut(u64) -> Option<u64>,
+{
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let next = update(current)?;
+        match counter.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Relaxed) {
+            Ok(previous) => return Some(previous),
+            Err(actual) => current = actual,
+        }
+    }
+}
+
 fn reserve_candidate(counter: &AtomicU64, maximum: Option<u64>) -> bool {
-    counter
-        .try_update(Ordering::AcqRel, Ordering::Relaxed, |current| {
-            if current == u64::MAX || maximum.is_some_and(|limit| current >= limit) {
-                None
-            } else {
-                Some(current + 1)
-            }
-        })
-        .is_ok()
+    atomic_update(counter, |current| {
+        if current == u64::MAX || maximum.is_some_and(|limit| current >= limit) {
+            None
+        } else {
+            Some(current + 1)
+        }
+    })
+    .is_some()
 }
 
 fn release_candidate(counter: &AtomicU64) {
-    let released = counter.try_update(Ordering::AcqRel, Ordering::Relaxed, |current| {
-        current.checked_sub(1)
-    });
+    let released = atomic_update(counter, |current| current.checked_sub(1));
     debug_assert!(
-        released.is_ok(),
+        released.is_some(),
         "candidate reservation was not outstanding"
     );
 }
@@ -480,16 +491,15 @@ fn release_candidate(counter: &AtomicU64) {
 fn reserve_batch_len(cfg: &SearchConfig, counter: &AtomicU64, requested: usize) -> Result<usize> {
     let requested = requested as u64;
     let maximum = cfg.max_candidates;
-    let previous = counter
-        .try_update(Ordering::AcqRel, Ordering::Relaxed, |current| {
-            let available_by_counter = u64::MAX - current;
-            let available_by_limit = maximum
-                .map(|limit| limit.saturating_sub(current))
-                .unwrap_or(u64::MAX);
-            let reserved = requested.min(available_by_counter).min(available_by_limit);
-            (reserved > 0).then(|| current + reserved)
-        })
-        .map_err(|_| limit_error(cfg))?;
+    let previous = atomic_update(counter, |current| {
+        let available_by_counter = u64::MAX - current;
+        let available_by_limit = maximum
+            .map(|limit| limit.saturating_sub(current))
+            .unwrap_or(u64::MAX);
+        let reserved = requested.min(available_by_counter).min(available_by_limit);
+        (reserved > 0).then(|| current + reserved)
+    })
+    .ok_or_else(|| limit_error(cfg))?;
 
     let available_by_counter = u64::MAX - previous;
     let available_by_limit = maximum
@@ -502,11 +512,9 @@ fn reserve_batch_len(cfg: &SearchConfig, counter: &AtomicU64, requested: usize) 
 #[cfg(feature = "gpu")]
 fn release_batch_len(counter: &AtomicU64, batch_len: usize) {
     let reserved = batch_len as u64;
-    let released = counter.try_update(Ordering::AcqRel, Ordering::Relaxed, |current| {
-        current.checked_sub(reserved)
-    });
+    let released = atomic_update(counter, |current| current.checked_sub(reserved));
     debug_assert!(
-        released.is_ok(),
+        released.is_some(),
         "GPU candidate reservation was not outstanding"
     );
 }
