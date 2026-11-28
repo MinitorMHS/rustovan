@@ -956,6 +956,7 @@ fn daemon_state_dir() -> PathBuf {
         }
         return env::temp_dir().join(format!("rustovan-daemon-{}", effective_user_id()));
     }
+    #[cfg(not(unix))]
     env::temp_dir().join("ton-vanity-rust").join("daemon")
 }
 
