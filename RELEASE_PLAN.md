@@ -1,6 +1,6 @@
 # Release and maintenance plan
 
-**Updated: 2026-11-13.** The current release is v0.3.0. Security support applies to v0.3.0 and all later published releases; earlier versions are unsupported.
+**Updated: 2026-12-03.** The current release is v0.5.0. Security support applies to v0.3.0 and all later published releases; earlier versions are unsupported.
 
 ## Completed for v0.3.0
 

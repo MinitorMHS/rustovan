@@ -507,7 +507,7 @@ cargo build --release --locked --features cuda
 
 Download the package for your operating system and architecture from
 [GitHub Releases](https://github.com/MinitorMHS/rustovan/releases). The
-v0.3.0 release includes `SHA256SUMS.txt` and the detached signature
+v0.5.0 release includes `SHA256SUMS.txt` and the detached signature
 `SHA256SUMS.txt.asc`. The public signing certificate is not currently
 published in the repository or release assets, so users cannot verify that
 signature from the published files alone.
