@@ -1577,6 +1577,8 @@ fn benchmark_cpu_batch(
 #[cfg(feature = "gpu")]
 const ROUTE_BENCHMARK_WINDOW: Duration = Duration::from_millis(1500);
 #[cfg(feature = "gpu")]
+const SUSTAINED_ROUTE_CONFIRMATION_WINDOW: Duration = Duration::from_secs(25);
+#[cfg(feature = "gpu")]
 const ROUTE_BENCHMARK_MIN_GPU_BATCHES: usize = 2;
 
 #[cfg(feature = "gpu")]
@@ -1613,10 +1615,11 @@ fn benchmark_cpu_workers_until(
 fn benchmark_cpu_for_window(
     cfg: &SearchConfig,
     pool: &rayon::ThreadPool,
+    window: Duration,
 ) -> Result<(u64, Duration)> {
     benchmark_cpu_batch(cfg, pool, 32)?;
     let started = Instant::now();
-    let deadline = started + ROUTE_BENCHMARK_WINDOW;
+    let deadline = started + window;
     let stop = AtomicBool::new(false);
     let candidates = benchmark_cpu_workers_until(
         cfg,
@@ -2406,6 +2409,7 @@ fn benchmark_gpu_for_window(
     engine: &AutoGpuEngine,
     pool: &rayon::ThreadPool,
     batch_len: usize,
+    window: Duration,
 ) -> Result<(u64, Duration)> {
     let mut warmup_index = u64::MAX.saturating_sub(batch_len as u64);
     let warmup_mnemonics =
@@ -2419,9 +2423,7 @@ fn benchmark_gpu_for_window(
     let mut completed_batches = 0usize;
     let mut last_batch = None;
     let mut next_candidate = 0u64;
-    while started.elapsed() < ROUTE_BENCHMARK_WINDOW
-        || completed_batches < ROUTE_BENCHMARK_MIN_GPU_BATCHES
-    {
+    while started.elapsed() < window || completed_batches < ROUTE_BENCHMARK_MIN_GPU_BATCHES {
         ensure_not_cancelled(cfg)?;
         let mnemonics =
             benchmark_candidate_batch(&mut next_candidate, batch_len, &cfg.cancellation)?;
@@ -2490,6 +2492,7 @@ fn benchmark_hybrid_for_window(
     schedule: HybridSchedule,
     gpu_batch_len: usize,
     warmup_seeds: &[[u8; 64]],
+    window: Duration,
 ) -> Result<(u64, u64, Duration)> {
     benchmark_cpu_batch(cfg, cpu_pool, 32)?;
     if warmup_seeds.len() != gpu_batch_len {
@@ -2518,8 +2521,7 @@ fn benchmark_hybrid_for_window(
             // GPU calibration uses the upper half so the measured lanes never
             // redo the same candidate work in parallel.
             let mut next_candidate = HYBRID_GPU_BENCHMARK_INDEX_START;
-            while started.elapsed() < ROUTE_BENCHMARK_WINDOW
-                || completed_batches < ROUTE_BENCHMARK_MIN_GPU_BATCHES
+            while started.elapsed() < window || completed_batches < ROUTE_BENCHMARK_MIN_GPU_BATCHES
             {
                 ensure_not_cancelled(cfg)?;
                 let mnemonics = benchmark_candidate_batch(
@@ -2628,9 +2630,10 @@ fn safe_auto_gpu_benchmark(
     engine: &AutoGpuEngine,
     pool: &rayon::ThreadPool,
     batch_len: usize,
+    window: Duration,
 ) -> Result<(u64, Duration)> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        benchmark_gpu_for_window(cfg, engine, pool, batch_len)
+        benchmark_gpu_for_window(cfg, engine, pool, batch_len, window)
     }))
     .unwrap_or_else(|_| anyhow::bail!("GPU backend {backend} panicked during Auto calibration"))
 }
@@ -2645,6 +2648,7 @@ struct AutoHybridBenchmark<'a> {
     schedule: HybridSchedule,
     gpu_batch_len: usize,
     warmup_seeds: &'a [[u8; 64]],
+    window: Duration,
 }
 
 #[cfg(feature = "gpu")]
@@ -2658,6 +2662,7 @@ fn safe_auto_hybrid_benchmark(request: AutoHybridBenchmark<'_>) -> Result<(u64, 
         schedule,
         gpu_batch_len,
         warmup_seeds,
+        window,
     } = request;
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         benchmark_hybrid_for_window(
@@ -2668,17 +2673,22 @@ fn safe_auto_hybrid_benchmark(request: AutoHybridBenchmark<'_>) -> Result<(u64, 
             schedule,
             gpu_batch_len,
             warmup_seeds,
+            window,
         )
     }))
     .unwrap_or_else(|_| anyhow::bail!("hybrid/{backend} panicked during Auto calibration"))
 }
 
 #[cfg(feature = "gpu")]
-fn benchmark_auto_route_confirmation(cfg: &SearchConfig, route: AutoRoute) -> Result<f64> {
+fn benchmark_auto_route_confirmation(
+    cfg: &SearchConfig,
+    route: AutoRoute,
+    window: Duration,
+) -> Result<f64> {
     match route {
         AutoRoute::Cpu => {
             let pool = build_search_pool(cfg)?;
-            let (candidates, elapsed) = benchmark_cpu_for_window(cfg, &pool)?;
+            let (candidates, elapsed) = benchmark_cpu_for_window(cfg, &pool, window)?;
             Ok(candidates as f64 / elapsed.as_secs_f64().max(0.000_001))
         }
         AutoRoute::Gpu(backend, batch_len) => {
@@ -2690,35 +2700,47 @@ fn benchmark_auto_route_confirmation(cfg: &SearchConfig, route: AutoRoute) -> Re
 
             let pool = build_search_pool(cfg)?;
             let (candidates, elapsed) =
-                safe_auto_gpu_benchmark(cfg, backend, &engine, &pool, batch_len)?;
+                safe_auto_gpu_benchmark(cfg, backend, &engine, &pool, batch_len, window)?;
             Ok(candidates as f64 / elapsed.as_secs_f64().max(0.000_001) * worker_count as f64)
         }
         AutoRoute::Hybrid(backend, batch_len, schedule) => {
-            let engine = AutoGpuEngine::new(cfg, backend)?;
-            let available = AutoGpuEngine::available_device_count(backend).unwrap_or(1);
-            let verified = verify_additional_gpu_devices(cfg, backend, batch_len, available)?;
-            let worker_count = 1 + verified.len();
-            drop(verified);
-
-            let warmup_seeds = safe_hybrid_gpu_warmup(cfg, backend, &engine, batch_len)?;
-            let cpu_pool = build_search_pool_with_threads(schedule.cpu_workers)?;
-            let gpu_result_pool = build_search_pool_with_threads(schedule.gpu_result_workers)?;
-            let (cpu_candidates, gpu_candidates, elapsed) =
-                safe_auto_hybrid_benchmark(AutoHybridBenchmark {
-                    cfg,
-                    backend,
-                    engine: &engine,
-                    cpu_pool: &cpu_pool,
-                    gpu_result_pool: Some(&gpu_result_pool),
-                    schedule,
-                    gpu_batch_len: batch_len,
-                    warmup_seeds: &warmup_seeds,
-                })?;
-            let candidates =
-                cpu_candidates.saturating_add(gpu_candidates.saturating_mul(worker_count as u64));
-            Ok(candidates as f64 / elapsed.as_secs_f64().max(0.000_001))
+            benchmark_hybrid_route_confirmation(cfg, backend, batch_len, schedule, window)
         }
     }
+}
+
+#[cfg(feature = "gpu")]
+fn benchmark_hybrid_route_confirmation(
+    cfg: &SearchConfig,
+    backend: GpuBackend,
+    batch_len: usize,
+    schedule: HybridSchedule,
+    window: Duration,
+) -> Result<f64> {
+    let engine = AutoGpuEngine::new(cfg, backend)?;
+    let available = AutoGpuEngine::available_device_count(backend).unwrap_or(1);
+    let verified = verify_additional_gpu_devices(cfg, backend, batch_len, available)?;
+    let worker_count = 1 + verified.len();
+    drop(verified);
+
+    let warmup_seeds = safe_hybrid_gpu_warmup(cfg, backend, &engine, batch_len)?;
+    let cpu_pool = build_search_pool_with_threads(schedule.cpu_workers)?;
+    let gpu_result_pool = build_search_pool_with_threads(schedule.gpu_result_workers)?;
+    let (cpu_candidates, gpu_candidates, elapsed) =
+        safe_auto_hybrid_benchmark(AutoHybridBenchmark {
+            cfg,
+            backend,
+            engine: &engine,
+            cpu_pool: &cpu_pool,
+            gpu_result_pool: Some(&gpu_result_pool),
+            schedule,
+            gpu_batch_len: batch_len,
+            warmup_seeds: &warmup_seeds,
+            window,
+        })?;
+    let candidates =
+        cpu_candidates.saturating_add(gpu_candidates.saturating_mul(worker_count as u64));
+    Ok(candidates as f64 / elapsed.as_secs_f64().max(0.000_001))
 }
 
 #[cfg(feature = "gpu")]
@@ -2841,7 +2863,8 @@ fn choose_auto_route(cfg: &SearchConfig) -> Result<AutoRoute> {
     eprintln!(
         "auto calibration uses deterministic public BIP39 candidates; concurrent CPU and GPU lanes use disjoint streams; no random wallet candidates are generated or saved"
     );
-    let (cpu_candidates, cpu_elapsed) = benchmark_cpu_for_window(cfg, &pool)?;
+    let (cpu_candidates, cpu_elapsed) =
+        benchmark_cpu_for_window(cfg, &pool, ROUTE_BENCHMARK_WINDOW)?;
     let cpu_rate = cpu_candidates as f64 / cpu_elapsed.as_secs_f64().max(0.000_001);
     let expected_candidates = auto_expected_candidates(cfg);
     let estimated_cpu_seconds = expected_candidates as f64 / cpu_rate.max(0.000_001);
@@ -2933,8 +2956,14 @@ fn choose_auto_route(cfg: &SearchConfig) -> Result<AutoRoute> {
         let worker_count = 1 + verified_devices.len();
         drop(verified_devices);
         let gpu_benchmark = build_search_pool(cfg).and_then(|gpu_pool| {
-            let result =
-                safe_auto_gpu_benchmark(cfg, backend, &engine, &gpu_pool, dispatch_batch_len);
+            let result = safe_auto_gpu_benchmark(
+                cfg,
+                backend,
+                &engine,
+                &gpu_pool,
+                dispatch_batch_len,
+                ROUTE_BENCHMARK_WINDOW,
+            );
             drop(gpu_pool);
             result
         });
@@ -3009,6 +3038,7 @@ fn choose_auto_route(cfg: &SearchConfig) -> Result<AutoRoute> {
                 schedule,
                 gpu_batch_len: dispatch_batch_len,
                 warmup_seeds: &hybrid_warmup_seeds,
+                window: ROUTE_BENCHMARK_WINDOW,
             }) {
                 Ok((cpu_candidates, gpu_candidates, elapsed)) => {
                     let projected_candidates = cpu_candidates
@@ -3050,14 +3080,17 @@ fn choose_auto_route(cfg: &SearchConfig) -> Result<AutoRoute> {
         eprintln!(
             "auto calibration confirmation: remeasuring the leading single route and leading hybrid route"
         );
-        let confirmed_single_rate = match benchmark_auto_route_confirmation(cfg, best_single_route)
-        {
+        let confirmed_single_rate = match benchmark_auto_route_confirmation(
+            cfg,
+            best_single_route,
+            SUSTAINED_ROUTE_CONFIRMATION_WINDOW,
+        ) {
             Ok(confirmed_rate) => {
                 eprintln!(
                     "auto confirmation {:?}: initial={best_single_rate:.1}/s confirmed={confirmed_rate:.1}/s",
                     best_single_route
                 );
-                (best_single_rate + confirmed_rate) / 2.0
+                confirmed_rate
             }
             Err(error) if calibration_error_is_cancellation(&error) => return Err(error),
             Err(error) => {
@@ -3068,13 +3101,17 @@ fn choose_auto_route(cfg: &SearchConfig) -> Result<AutoRoute> {
                 best_single_rate
             }
         };
-        let confirmed_hybrid_rate = match benchmark_auto_route_confirmation(cfg, hybrid_route) {
+        let confirmed_hybrid_rate = match benchmark_auto_route_confirmation(
+            cfg,
+            hybrid_route,
+            SUSTAINED_ROUTE_CONFIRMATION_WINDOW,
+        ) {
             Ok(confirmed_rate) => {
                 eprintln!(
                     "auto confirmation {:?}: initial={initial_hybrid_rate:.1}/s confirmed={confirmed_rate:.1}/s",
                     hybrid_route
                 );
-                (initial_hybrid_rate + confirmed_rate) / 2.0
+                confirmed_rate
             }
             Err(error) if calibration_error_is_cancellation(&error) => return Err(error),
             Err(error) => {
@@ -3119,10 +3156,9 @@ fn choose_hybrid_gpu_route(
         return Ok(None);
     }
     let hybrid_profiles = hybrid_schedules(cfg);
-    let mut best = None;
-    let mut best_rate = 0.0f64;
+    let mut candidates = Vec::new();
 
-    eprintln!("hybrid calibration: measuring sustained CPU+GPU throughput for available adapters");
+    eprintln!("hybrid calibration: shortlisting CPU+GPU routes for available adapters");
     eprintln!(
         "hybrid calibration uses deterministic public BIP39 candidates; concurrent CPU and GPU lanes use disjoint streams; no random wallet candidates are generated or saved"
     );
@@ -3235,6 +3271,7 @@ fn choose_hybrid_gpu_route(
                 schedule,
                 gpu_batch_len: dispatch_batch_len,
                 warmup_seeds: &hybrid_warmup_seeds,
+                window: ROUTE_BENCHMARK_WINDOW,
             }) {
                 Ok((cpu_candidates, gpu_candidates, elapsed)) => {
                     let projected_candidates = cpu_candidates
@@ -3246,10 +3283,7 @@ fn choose_hybrid_gpu_route(
                         schedule.cpu_workers,
                         schedule.gpu_result_workers,
                     );
-                    if rate > best_rate {
-                        best_rate = rate;
-                        best = Some((backend, dispatch_batch_len, schedule));
-                    }
+                    candidates.push((rate, backend, dispatch_batch_len, schedule));
                 }
                 Err(error) if calibration_error_is_cancellation(&error) => {
                     return Err(error);
@@ -3268,17 +3302,51 @@ fn choose_hybrid_gpu_route(
             }
         }
     }
+    candidates.sort_by(|left, right| right.0.total_cmp(&left.0));
+    let mut best_confirmed = None;
+    for (initial_rate, backend, dispatch, schedule) in candidates.into_iter().take(2) {
+        ensure_not_cancelled(cfg)?;
+        match benchmark_hybrid_route_confirmation(
+            cfg,
+            backend,
+            dispatch,
+            schedule,
+            SUSTAINED_ROUTE_CONFIRMATION_WINDOW,
+        ) {
+            Ok(rate) => {
+                eprintln!(
+                    "hybrid sustained confirmation {backend}: initial={initial_rate:.1}/s confirmed={rate:.1}/s over {:.0}s (CPU search workers={} GPU-result CPU workers={} dispatch={dispatch})",
+                    SUSTAINED_ROUTE_CONFIRMATION_WINDOW.as_secs_f64(),
+                    schedule.cpu_workers,
+                    schedule.gpu_result_workers
+                );
+                if best_confirmed.is_none_or(|(_, _, _, best_rate)| rate > best_rate) {
+                    best_confirmed = Some((backend, dispatch, schedule, rate));
+                }
+            }
+            Err(error) if calibration_error_is_cancellation(&error) => return Err(error),
+            Err(error) if calibration_error_is_seed_integrity(&error) => eprintln!(
+                "hybrid sustained confirmation {backend}: PBKDF2 parity failed; rejecting route ({error:#})"
+            ),
+            Err(error) => eprintln!(
+                "hybrid sustained confirmation {backend} (CPU search {}, GPU-result CPU {}): failed ({error:#})",
+                schedule.cpu_workers, schedule.gpu_result_workers
+            ),
+        }
+    }
+    let selected = best_confirmed
+        .map(|(backend, dispatch, schedule, rate)| (rate, backend, dispatch, schedule));
     eprintln!(
         "hybrid_calibration_elapsed={:.2}s",
         calibration_started.elapsed().as_secs_f64()
     );
-    if let Some((backend, dispatch, schedule)) = best {
+    if let Some((rate, backend, dispatch, schedule)) = selected {
         let expected_candidates = expected_search_candidates(cfg);
         eprintln!(
-            "hybrid selected {backend} dispatch={dispatch} CPU search workers={} GPU-result CPU workers={} at {best_rate:.1} measured candidates/s; estimated_search_after_calibration={}",
+            "hybrid selected {backend} dispatch={dispatch} CPU search workers={} GPU-result CPU workers={} at {rate:.1} measured candidates/s; estimated_search_after_calibration={}",
             schedule.cpu_workers,
             schedule.gpu_result_workers,
-            format_estimated_duration(expected_candidates, best_rate)
+            format_estimated_duration(expected_candidates, rate)
         );
         Ok(Some((backend, dispatch, schedule)))
     } else {

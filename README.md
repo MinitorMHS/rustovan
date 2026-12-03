@@ -13,6 +13,7 @@
 
 <h1>Search newly generated TON wallets for a matching address</h1>
 <p>CPU-first wallet derivation with optional GPU-assisted PBKDF2 acceleration.</p>
+<p><strong>Tags:</strong> TON wallet generator · TON vanity address · Toncoin · Gram · Rust · BIP39 · OpenCL · Vulkan · OpenGL · Termux</p>
 </div>
 
 > [!WARNING] Rustovan is under active development and has not received an
@@ -109,15 +110,12 @@ Windows PowerShell:
 
 ### Installation security
 
-The installer requires GnuPG. It fetches the public certificate from the
-repository, checks its primary fingerprint against the installer pin
-`84DFC9C3078E159F6C9F7BB7F27FC2AAA2FB6728`, verifies
-`SHA256SUMS.txt.asc`, then checks the selected archive against the signed
-manifest. Missing signatures, an unexpected signer, invalid hashes, or a
-missing GnuPG executable make installation stop. This protects release
-downloads when the installer source and pinned fingerprint are trusted; it
-does not protect a machine where the installer, operating system, or GnuPG
-executable is compromised.
+The installer requires GnuPG and checks the signing certificate against the
+pinned primary fingerprint
+`84DFC9C3078E159F6C9F7BB7F27FC2AAA2FB6728` before verifying the checksum
+manifest and selected archive. The certificate is not currently published in
+the repository, so the installers cannot complete signature verification.
+Do not bypass this check.
 
 The commands above execute the current installer from the repository's
 `main` branch. Review [install.sh](install.sh) or
@@ -510,22 +508,9 @@ cargo build --release --locked --features cuda
 Download the package for your operating system and architecture from
 [GitHub Releases](https://github.com/MinitorMHS/rustovan/releases). The
 v0.3.0 release includes `SHA256SUMS.txt` and the detached signature
-`SHA256SUMS.txt.asc`.
-
-To verify a release manually, import the public certificate from
-[`release-signing-key.asc`](release-signing-key.asc) and check that GnuPG
-reports the pinned primary fingerprint above. Then verify the manifest
-signature and package checksum:
-
-``` sh
-gpg --import release-signing-key.asc
-gpg --fingerprint 84DFC9C3078E159F6C9F7BB7F27FC2AAA2FB6728
-gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
-sha256sum --check SHA256SUMS.txt
-```
-
-On Windows, use `Get-FileHash -Algorithm SHA256` to compare a package hash
-with its entry in the verified manifest.
+`SHA256SUMS.txt.asc`. The public signing certificate is not currently
+published in the repository or release assets, so users cannot verify that
+signature from the published files alone.
 
 ### Supported release targets
 

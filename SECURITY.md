@@ -19,10 +19,10 @@ Never include a real recovery phrase, private key, passphrase, wallet backup, or
 
 ## Release verification
 
-Release checksums are signed with OpenPGP. Installers verify the signed checksum manifest against primary fingerprint `84DFC9C3078E159F6C9F7BB7F27FC2AAA2FB6728` before installing a package. Manual verification instructions are in the [README](README.md#installation-security); the public certificate is [release-signing-key.asc](release-signing-key.asc).
+Release checksums are signed with OpenPGP. Installers are configured to verify the signed checksum manifest against primary fingerprint `84DFC9C3078E159F6C9F7BB7F27FC2AAA2FB6728`. The public signing certificate is not currently published in the repository or release assets, so installers cannot complete signature verification and users cannot verify releases from the published files alone.
 
 The v0.3.0 release signature was verified against this key. Signature verification confirms the manifest came from the signing key; it does not prove source-to-binary reproducibility or protect against a compromised installer, operating system, or local GnuPG installation.
 
 ## Review scope
 
-The project has internal source review and automated dependency checks, but **has not had an independent external security audit**. The latest hosted dependency audit passed with a documented exception for `basic-toml`, used in optional age internationalization build tooling. The normal release build does not enable the optional age feature.
+The project has internal source review and automated dependency checks, but **has not had an independent external security audit**. The optional age feature is not enabled in the normal release build.
