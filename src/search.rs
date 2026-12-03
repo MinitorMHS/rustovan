@@ -2484,16 +2484,31 @@ fn benchmark_fixed_gpu_for_window(
 }
 
 #[cfg(feature = "gpu")]
-fn benchmark_hybrid_for_window(
-    cfg: &SearchConfig,
-    engine: &AutoGpuEngine,
-    cpu_pool: &rayon::ThreadPool,
-    gpu_result_pool: Option<&rayon::ThreadPool>,
+struct HybridBenchmarkRequest<'a> {
+    cfg: &'a SearchConfig,
+    engine: &'a AutoGpuEngine,
+    cpu_pool: &'a rayon::ThreadPool,
+    gpu_result_pool: Option<&'a rayon::ThreadPool>,
     schedule: HybridSchedule,
     gpu_batch_len: usize,
-    warmup_seeds: &[[u8; 64]],
+    warmup_seeds: &'a [[u8; 64]],
     window: Duration,
+}
+
+#[cfg(feature = "gpu")]
+fn benchmark_hybrid_for_window(
+    request: HybridBenchmarkRequest<'_>,
 ) -> Result<(u64, u64, Duration)> {
+    let HybridBenchmarkRequest {
+        cfg,
+        engine,
+        cpu_pool,
+        gpu_result_pool,
+        schedule,
+        gpu_batch_len,
+        warmup_seeds,
+        window,
+    } = request;
     benchmark_cpu_batch(cfg, cpu_pool, 32)?;
     if warmup_seeds.len() != gpu_batch_len {
         anyhow::bail!(
@@ -2665,7 +2680,7 @@ fn safe_auto_hybrid_benchmark(request: AutoHybridBenchmark<'_>) -> Result<(u64, 
         window,
     } = request;
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        benchmark_hybrid_for_window(
+        benchmark_hybrid_for_window(HybridBenchmarkRequest {
             cfg,
             engine,
             cpu_pool,
@@ -2674,7 +2689,7 @@ fn safe_auto_hybrid_benchmark(request: AutoHybridBenchmark<'_>) -> Result<(u64, 
             gpu_batch_len,
             warmup_seeds,
             window,
-        )
+        })
     }))
     .unwrap_or_else(|_| anyhow::bail!("hybrid/{backend} panicked during Auto calibration"))
 }
