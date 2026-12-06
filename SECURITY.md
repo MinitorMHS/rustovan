@@ -19,7 +19,7 @@ Never include a real recovery phrase, private key, passphrase, wallet backup, or
 
 ## Release verification
 
-Release checksums are signed with OpenPGP. Installers are configured to verify the signed checksum manifest against primary fingerprint `84DFC9C3078E159F6C9F7BB7F27FC2AAA2FB6728`. The public signing certificate is not currently published in the repository or release assets, so installers cannot complete signature verification and users cannot verify releases from the published files alone.
+Release checksums are signed with OpenPGP. Installers verify the signed checksum manifest against primary fingerprint `84DFC9C3078E159F6C9F7BB7F27FC2AAA2FB6728` when GnuPG is available; the public key is published as [`release-signing-key.asc`](release-signing-key.asc). Without GnuPG, installers fall back to checking the archive hash against the downloaded checksum manifest and warn that the manifest is unauthenticated. This fallback detects corruption but does not protect against a maliciously replaced archive and checksum manifest. Install GnuPG to verify publisher authenticity.
 
 The v0.3.0 release signature was verified against this key. Signature verification confirms the manifest came from the signing key; it does not prove source-to-binary reproducibility or protect against a compromised installer, operating system, or local GnuPG installation.
 

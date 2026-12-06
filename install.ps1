@@ -32,8 +32,9 @@ For a private repository, authenticate with `gh auth login` or set
 RUSTOVAN_GITHUB_TOKEN (or GH_TOKEN/GITHUB_TOKEN) to a token with release read
 access. Do not put a token in this script or commit one to source control.
 
-Install/update also requires GnuPG (`gpg.exe`) to verify the signed checksum
-manifest against Rustovan's pinned release-key fingerprint.
+If GnuPG (`gpg.exe`) is installed, the installer verifies the signed checksum
+manifest against Rustovan's pinned release-key fingerprint. Without GnuPG it
+continues with checksum-only verification and displays a security warning.
 '@ | Write-Output
 }
 
@@ -232,7 +233,7 @@ if ($Action -eq 'uninstall') {
 
 $script:GpgExecutable = Find-GpgExecutable
 if ([string]::IsNullOrWhiteSpace($script:GpgExecutable)) {
-    throw 'GnuPG (gpg.exe) is required to verify Rustovan release signatures. Install GnuPG for Windows, then run the installer again.'
+    Write-Warning 'GnuPG is not installed. The installer will check the archive SHA-256 against SHA256SUMS.txt, but cannot authenticate that checksum list. Install Gpg4win to verify the publisher signature.'
 }
 
 if ($PSVersionTable.PSVersion.Major -lt 5) { throw 'PowerShell 5.1 or newer is required.' }
@@ -287,13 +288,21 @@ try {
     $signatureAsset = Get-Asset $release 'SHA256SUMS.txt.asc'
     if ($null -eq $archiveAsset) { throw "Latest release $tag does not contain $archiveName." }
     if ($null -eq $checksumAsset) { throw "Latest release $tag has no SHA256SUMS.txt; refusing an unverifiable download." }
-    if ($null -eq $signatureAsset) { throw "Latest release $tag has no SHA256SUMS.txt.asc; refusing an unsigned release." }
+    if ($null -eq $signatureAsset -and -not [string]::IsNullOrWhiteSpace($script:GpgExecutable)) { throw "Latest release $tag has no SHA256SUMS.txt.asc; refusing an unsigned release." }
 
     $checksumPath = Join-Path $tempRoot 'SHA256SUMS.txt'
     Save-ReleaseAsset ([long]$checksumAsset.id) $checksumPath $token $tempRoot
-    $signaturePath = Join-Path $tempRoot 'SHA256SUMS.txt.asc'
-    Save-ReleaseAsset ([long]$signatureAsset.id) $signaturePath $token $tempRoot
-    Verify-ReleaseManifest $checksumPath $signaturePath $token $tempRoot
+    if ($null -ne $signatureAsset) {
+        if (-not [string]::IsNullOrWhiteSpace($script:GpgExecutable)) {
+            $signaturePath = Join-Path $tempRoot 'SHA256SUMS.txt.asc'
+            Save-ReleaseAsset ([long]$signatureAsset.id) $signaturePath $token $tempRoot
+            Verify-ReleaseManifest $checksumPath $signaturePath $token $tempRoot
+        } else {
+            Write-Warning 'The release signature is available but was not verified because GnuPG is missing; continuing with checksum-only verification.'
+        }
+    } else {
+        Write-Warning 'This release has no detached signature; continuing with checksum-only verification.'
+    }
     $expectedHash = $null
     foreach ($line in Get-Content -LiteralPath $checksumPath) {
         if ($line -match '^(?<hash>[0-9a-fA-F]{64})\s+\*?(?<name>.+)$' -and $Matches.name -ceq $archiveName) {

@@ -40,11 +40,11 @@
 
 ## Requirements
 
--   **Windows:** PowerShell 5.1 or newer, GnuPG (`gpg.exe`), and an internet connection. The installer checks `PATH` and standard Program Files locations for GnuPG.
--   **Linux, macOS, and Termux:** Bash, GnuPG (`gpg`), `curl`, Python 3, and `tar`.
+-   **Windows:** PowerShell 5.1 or newer and an internet connection. GnuPG (`gpg.exe`) is optional.
+-   **Linux, macOS, and Termux:** Bash, `curl`, Python 3, and `tar`. GnuPG (`gpg`) is optional.
     Package verification also requires `sha256sum` or `shasum`.
 -   **Termux dependencies:** install the required utilities with
-    `pkg install curl python tar coreutils gnupg`.
+    `pkg install curl python tar coreutils` (add `gnupg` for signature verification).
 
 The installer downloads the package matching your operating system and
 architecture from the latest GitHub release.
@@ -52,9 +52,9 @@ architecture from the latest GitHub release.
 ## Installation
 
 The installers download the appropriate package from the latest stable
-GitHub release, verify the detached OpenPGP signature on `SHA256SUMS.txt`,
-check the package hash from that signed manifest, and add `rustovan` to your
-user `PATH`. Administrator privileges are not required.
+GitHub release, check the package hash from `SHA256SUMS.txt`, and add `rustovan`
+to your user `PATH`. When GnuPG is installed, they also verify the detached
+OpenPGP signature on the manifest. Administrator privileges are not required.
 
 ### Linux, macOS, and Termux
 
@@ -88,9 +88,11 @@ The installer places the executable in:
 
 ### Update
 
-Run the same installation command again. The installer verifies the release
-signature and package hash before installing an update. It verifies the
-signature even when that release is already installed.
+Run the same installation command again. The installer checks the package hash
+before installing an update. If GnuPG is installed, it also verifies the
+release signature, even when that release is already installed. Without GnuPG,
+it proceeds with checksum-only verification and warns that the checksum list's
+publisher has not been authenticated. For stronger protection, install GnuPG.
 
 The `rustovan` command does not check for updates when it runs.
 
@@ -110,12 +112,15 @@ Windows PowerShell:
 
 ### Installation security
 
-The installer requires GnuPG and checks the signing certificate against the
-pinned primary fingerprint
+When GnuPG is installed, the installer checks the signing certificate against
+the pinned primary fingerprint
 `84DFC9C3078E159F6C9F7BB7F27FC2AAA2FB6728` before verifying the checksum
-manifest and selected archive. The certificate is not currently published in
-the repository, so the installers cannot complete signature verification.
-Do not bypass this check.
+manifest and selected archive. The public certificate is published as
+[`release-signing-key.asc`](release-signing-key.asc). Without GnuPG, installation
+continues after checking the archive hash against the downloaded checksum
+manifest, but that manifest is not authenticated. This fallback detects
+accidental corruption; it does not protect against a maliciously replaced
+release and checksum manifest.
 
 The commands above execute the current installer from the repository's
 `main` branch. Review [install.sh](install.sh) or

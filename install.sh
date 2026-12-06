@@ -154,9 +154,11 @@ if [[ "$action" == uninstall ]]; then
   exit 0
 fi
 
-if ! command -v gpg >/dev/null 2>&1; then
-  echo 'GnuPG (gpg) is required to verify Rustovan release signatures. Install GnuPG and run the installer again.' >&2
-  exit 1
+have_gpg=false
+if command -v gpg >/dev/null 2>&1; then
+  have_gpg=true
+else
+  printf '%s\n' 'WARNING: GnuPG is not installed. The installer will check the archive SHA-256 against SHA256SUMS.txt, but cannot authenticate that checksum list. Install GnuPG to verify the publisher signature.' >&2
 fi
 
 os_name="$(uname -s)"
@@ -380,12 +382,18 @@ checksum_file="$temp_root/SHA256SUMS.txt"
 fetch_asset "$checksums_asset_id" "$checksum_file"
 signature_asset_id="$(find_asset_id SHA256SUMS.txt.asc)"
 if [[ -z "$signature_asset_id" ]]; then
-  printf 'Latest release %s has no SHA256SUMS.txt.asc signature; refusing an unsigned release.\n' "$tag" >&2
-  exit 1
+  if [[ "$have_gpg" == true ]]; then
+    printf 'Latest release %s has no SHA256SUMS.txt.asc signature; refusing an unsigned release.\n' "$tag" >&2
+    exit 1
+  fi
+  printf 'WARNING: Release %s has no detached signature; continuing with checksum-only verification.\n' "$tag" >&2
+elif [[ "$have_gpg" == true ]]; then
+  signature_file="$temp_root/SHA256SUMS.txt.asc"
+  fetch_asset "$signature_asset_id" "$signature_file"
+  verify_release_manifest "$checksum_file" "$signature_file"
+else
+  printf '%s\n' 'OpenPGP signature is available but was not verified because GnuPG is missing; continuing with checksum-only verification.' >&2
 fi
-signature_file="$temp_root/SHA256SUMS.txt.asc"
-fetch_asset "$signature_asset_id" "$signature_file"
-verify_release_manifest "$checksum_file" "$signature_file"
 package_sha="$(awk -v name="$archive_name" '$2==name || $2=="*" name { print tolower($1); exit }' "$checksum_file")"
 if [[ ! "$package_sha" =~ ^[a-f0-9]{64}$ ]]; then
   printf 'No valid SHA-256 entry for %s in the release manifest.\n' "$archive_name" >&2
