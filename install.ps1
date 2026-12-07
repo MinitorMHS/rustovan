@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('install', 'update', 'uninstall', 'help')]
+    [ValidateSet('install', 'update', 'check', 'uninstall', 'help')]
     [string] $Action = 'install'
 )
 
@@ -21,7 +21,7 @@ function Show-Help {
 Rustovan per-user installer
 
 Usage from PowerShell:
-  .\install.ps1 [install|update|uninstall|help]
+  .\install.ps1 [install|update|check|uninstall|help]
 
 Install checks the latest stable GitHub release and installs or updates the
 matching binary. Uninstall removes only Rustovan-managed files and the PATH
@@ -90,7 +90,7 @@ function Save-ReleaseAsset([long] $AssetId, [string] $Destination, [string] $Tok
     $uri = "$ApiRoot/releases/assets/$AssetId"
     $response = $null
     try {
-        Invoke-WebRequest -Uri $uri -Headers $headers -OutFile $Destination -UseBasicParsing -MaximumRedirection 0 | Out-Null
+        Invoke-WebRequest -Uri $uri -Headers $headers -OutFile $Destination -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 300 | Out-Null
         $response = $null
     }
     catch {
@@ -115,7 +115,7 @@ function Save-ReleaseAsset([long] $AssetId, [string] $Destination, [string] $Tok
         $redirectUri = [Uri]$location
         if ($redirectUri.Scheme -ne 'https') { throw 'GitHub returned a non-HTTPS asset redirect.' }
         # Deliberately omit GitHub authorization headers on the signed CDN URL.
-        Invoke-WebRequest -Uri $redirectUri.AbsoluteUri -OutFile $Destination -UseBasicParsing -MaximumRedirection 5 | Out-Null
+        Invoke-WebRequest -Uri $redirectUri.AbsoluteUri -OutFile $Destination -UseBasicParsing -MaximumRedirection 5 -TimeoutSec 300 | Out-Null
     }
     if (-not (Test-Path -LiteralPath $Destination -PathType Leaf) -or (Get-Item -LiteralPath $Destination).Length -le 0) {
         throw 'Downloaded release asset is empty.'
@@ -134,7 +134,7 @@ function Verify-ReleaseManifest([string] $ManifestPath, [string] $SignaturePath,
     New-Item -ItemType Directory -Path $gpgHome | Out-Null
 
     try {
-        $keyResponse = Invoke-RestMethod -Uri "$ApiRoot/contents/release-signing-key.asc?ref=main" -Headers (Get-ApiHeaders $Token) -Method Get
+        $keyResponse = Invoke-RestMethod -Uri "$ApiRoot/contents/release-signing-key.asc?ref=main" -Headers (Get-ApiHeaders $Token) -Method Get -TimeoutSec 30
     } catch {
         throw "Could not retrieve Rustovan's pinned public signing key from the repository. Details: $($_.Exception.Message)"
     }
@@ -269,7 +269,7 @@ $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("rustovan-" + [Guid]::NewGuid(
 New-Item -ItemType Directory -Path $tempRoot | Out-Null
 try {
     try {
-        $release = Invoke-RestMethod -Uri "$ApiRoot/releases/latest" -Headers $apiHeaders -Method Get
+        $release = Invoke-RestMethod -Uri "$ApiRoot/releases/latest" -Headers $apiHeaders -Method Get -TimeoutSec 30
     } catch {
         throw "Could not read the latest GitHub release. The repository may be private or rate-limited. Authenticate with 'gh auth login' or set RUSTOVAN_GITHUB_TOKEN/GH_TOKEN/GITHUB_TOKEN. Details: $($_.Exception.Message)"
     }
@@ -325,6 +325,16 @@ try {
         (Test-Path -LiteralPath $Executable -PathType Leaf) -and -not (Test-ReparsePoint $Executable)) {
         $actualBinaryHash = (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash.ToLowerInvariant()
         $isCurrent = ($oldMetadata.binarySha256 -eq $actualBinaryHash)
+    }
+
+    if ($Action -eq 'check') {
+        if ($isCurrent) {
+            Write-Host "Rustovan $tag ($assetId) is up to date and verified."
+        } else {
+            $installedTag = if ($null -ne $oldMetadata) { [string]$oldMetadata.tag } else { 'not installed' }
+            Write-Host "Update available: installed=$installedTag latest=$tag ($assetId). Run 'rustovan update' to install it."
+        }
+        exit 0
     }
 
     if ($isCurrent) {
@@ -412,8 +422,9 @@ try {
     }
     Write-Host 'PATH updated for this PowerShell session and saved for future sessions.'
     Write-Host 'Run: rustovan --help'
-    Write-Host 'To update later: .\install.ps1 update'
-    Write-Host 'To uninstall: .\install.ps1 uninstall'
+    Write-Host 'To check for updates: rustovan update --check'
+    Write-Host 'To update: rustovan update'
+    Write-Host 'To uninstall: rustovan uninstall'
 } finally {
     if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force }
 }

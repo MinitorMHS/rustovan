@@ -91,15 +91,28 @@ The installer places the executable in:
 
 ### Update
 
-Run the same installation command again. The installer checks the package hash
-before installing an update. If GnuPG is installed, it also verifies the
-release signature, even when that release is already installed. Without GnuPG,
-it proceeds with checksum-only verification and warns that the checksum list's
-publisher has not been authenticated. For stronger protection, install GnuPG.
+Use the installed command to check for or install updates:
+
+``` sh
+rustovan update --check
+rustovan update
+```
+
+Update checks and downloads require internet. Installer-helper and release API
+requests time out after 20–30 seconds; archive transfers time out after five
+minutes. These limits prevent a disconnected or stalled network from leaving
+the command waiting indefinitely while allowing slower archive downloads.
+Updates continue to use the installer verification path: GnuPG
+signature verification when available, otherwise a warning and checksum-only
+verification.
 
 The `rustovan` command does not check for updates when it runs.
 
 ### Uninstall
+
+Run `rustovan uninstall` to remove a managed installation. This command fetches
+the installer helper from GitHub, so it requires internet; you can also run the
+installer's uninstall action directly if you already have the script locally.
 
 Linux, macOS, and Termux:
 

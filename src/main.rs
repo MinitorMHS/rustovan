@@ -143,6 +143,18 @@ enum Command {
     Benchmark,
     #[command(about = "Show available logical CPU threads and the default search worker count")]
     Threads,
+    #[command(
+        about = "Check/install the latest release (requires internet; network timeouts prevent indefinite waits)"
+    )]
+    Update {
+        #[arg(
+            long,
+            help = "Report whether an update is available without installing it"
+        )]
+        check: bool,
+    },
+    #[command(about = "Remove a managed installation (fetches the installer helper from GitHub)")]
+    Uninstall,
     GpuSelfTest {
         #[arg(
             long,
@@ -162,6 +174,78 @@ enum DaemonAction {
     Start,
     Status,
     Stop,
+}
+
+fn run_installer_action(action: &str, check_only: bool) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let parent_pid = std::process::id();
+        let command_text = if check_only {
+            format!(
+                "$ErrorActionPreference='Stop'; $token=$env:RUSTOVAN_GITHUB_TOKEN; if(-not $token){{$token=$env:GH_TOKEN}}; if(-not $token){{$token=$env:GITHUB_TOKEN}}; if(-not $token -and (Get-Command gh -ErrorAction SilentlyContinue)){{$token=(& gh auth token 2>$null | Out-String).Trim()}}; $headers=@{{'Accept'='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}}; if($token){{$headers.Authorization=\"Bearer $token\"}}; $r=Invoke-RestMethod -TimeoutSec 20 -Uri 'https://api.github.com/repos/MinitorMHS/rustovan/contents/install.ps1?ref=main' -Headers $headers; $s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($r.content -replace '\\s',''))); & ([scriptblock]::Create($s)) check"
+            )
+        } else {
+            format!(
+                "$ErrorActionPreference='Stop'; while(Get-Process -Id {parent_pid} -ErrorAction SilentlyContinue){{Start-Sleep -Milliseconds 250}}; $token=$env:RUSTOVAN_GITHUB_TOKEN; if(-not $token){{$token=$env:GH_TOKEN}}; if(-not $token){{$token=$env:GITHUB_TOKEN}}; if(-not $token -and (Get-Command gh -ErrorAction SilentlyContinue)){{$token=(& gh auth token 2>$null | Out-String).Trim()}}; $headers=@{{'Accept'='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}}; if($token){{$headers.Authorization=\"Bearer $token\"}}; $r=Invoke-RestMethod -TimeoutSec 20 -Uri 'https://api.github.com/repos/MinitorMHS/rustovan/contents/install.ps1?ref=main' -Headers $headers; $s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($r.content -replace '\\s',''))); & ([scriptblock]::Create($s)) {action}"
+            )
+        };
+        let mut encoded = Vec::with_capacity(command_text.len() * 2);
+        for unit in command_text.encode_utf16() {
+            encoded.extend_from_slice(&unit.to_le_bytes());
+        }
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, encoded);
+        let mut command = ProcessCommand::new("powershell.exe");
+        command.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            &encoded,
+        ]);
+        if check_only {
+            let status = command
+                .status()
+                .context("could not start PowerShell installer helper")?;
+            if !status.success() {
+                anyhow::bail!("Rustovan update check failed (PowerShell exit {status})");
+            }
+        } else {
+            command
+                .spawn()
+                .context("could not start the Rustovan installer helper")?;
+            eprintln!(
+                "Installer helper scheduled after Rustovan exits; it needs internet access to retrieve the installer."
+            );
+        }
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        let script = r#"
+set -euo pipefail
+api='https://api.github.com/repos/MinitorMHS/rustovan/contents/install.sh?ref=main'
+token="${RUSTOVAN_GITHUB_TOKEN:-${GH_TOKEN:-${GITHUB_TOKEN:-}}}"
+if [[ -z "$token" ]] && command -v gh >/dev/null 2>&1; then token="$(gh auth token 2>/dev/null || true)"; fi
+if [[ -n "$token" ]]; then
+  curl -fsS --connect-timeout 10 --max-time 20 -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' -H "Authorization: Bearer $token" "$api"
+else
+  curl -fsS --connect-timeout 10 --max-time 20 -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$api"
+fi | python3 -c 'import base64,json,sys; d=json.load(sys.stdin); assert d.get("encoding")=="base64"; sys.stdout.buffer.write(base64.b64decode("".join(d["content"].split()),validate=True))' | bash -s -- ACTION
+"#;
+        let script = script.replace("ACTION", action);
+        let status = ProcessCommand::new("bash")
+            .args(["-c", &script])
+            .status()
+            .context(
+                "could not start the Rustovan installer helper (requires bash, curl, and Python 3)",
+            )?;
+        if !status.success() {
+            anyhow::bail!("Rustovan {action} helper failed (exit {status})");
+        }
+        return Ok(());
+    }
+    #[cfg(not(any(windows, unix)))]
+    anyhow::bail!("Rustovan maintenance commands are unsupported on this platform")
 }
 
 #[cfg(unix)]
@@ -1715,6 +1799,10 @@ fn main() -> Result<()> {
     let c = Cli::parse();
     if let Some(cmd) = c.command.clone() {
         match cmd {
+            Command::Update { check } => {
+                return run_installer_action(if check { "check" } else { "update" }, check);
+            }
+            Command::Uninstall => return run_installer_action("uninstall", false),
             Command::ListWallets => {
                 for wallet in WalletVersion::ALL {
                     println!("{}", wallet.name());

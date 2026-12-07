@@ -11,19 +11,19 @@ readonly PROFILE_END="# <<< rustovan installer <<<"
 
 action="${1:-install}"
 if (($# > 1)); then
-  printf 'Usage: %s [install|update|uninstall|help]\n' "$0" >&2
+  printf 'Usage: %s [install|update|check|uninstall|help]\n' "$0" >&2
   exit 2
 fi
 case "$action" in
-  install|update|uninstall|help) ;;
-  *) printf 'Unknown action: %s\nUsage: %s [install|update|uninstall|help]\n' "$action" "$0" >&2; exit 2 ;;
+  install|update|check|uninstall|help) ;;
+  *) printf 'Unknown action: %s\nUsage: %s [install|update|check|uninstall|help]\n' "$action" "$0" >&2; exit 2 ;;
 esac
 
 if [[ "$action" == help ]]; then
   cat <<'HELP'
 Rustovan per-user installer
 
-Usage: bash install.sh [install|update|uninstall|help]
+Usage: bash install.sh [install|update|check|uninstall|help]
 
 Install checks the latest stable GitHub release and installs or updates the
 matching binary. Uninstall removes only files and PATH entries managed by this
@@ -250,9 +250,9 @@ fi
 api_get() {
   local url="$1"
   if [[ -n "$github_token" ]]; then
-    printf 'silent\nshow-error\nfail\nheader = "Accept: application/vnd.github+json"\nheader = "Authorization: Bearer %s"\nheader = "X-GitHub-Api-Version: 2022-11-28"\n' "$github_token" | curl --config - --url "$url"
+    printf 'silent\nshow-error\nfail\nconnect-timeout = 10\nmax-time = 30\nheader = "Accept: application/vnd.github+json"\nheader = "Authorization: Bearer %s"\nheader = "X-GitHub-Api-Version: 2022-11-28"\n' "$github_token" | curl --config - --url "$url"
   else
-    curl -fsS -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$url"
+    curl -fsS --connect-timeout 10 --max-time 30 -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$url"
   fi
 }
 
@@ -319,9 +319,9 @@ fetch_asset() {
   headers="$temp_root/headers"
   rm -f "$headers" "$destination"
   if [[ -n "$github_token" ]]; then
-    printf 'silent\nshow-error\nfail\nheader = "Accept: application/octet-stream"\nheader = "Authorization: Bearer %s"\nheader = "X-GitHub-Api-Version: 2022-11-28"\n' "$github_token" | curl --config - --dump-header "$headers" --output "$destination" "$API_ROOT/releases/assets/$id"
+    printf 'silent\nshow-error\nfail\nconnect-timeout = 10\nmax-time = 300\nheader = "Accept: application/octet-stream"\nheader = "Authorization: Bearer %s"\nheader = "X-GitHub-Api-Version: 2022-11-28"\n' "$github_token" | curl --config - --dump-header "$headers" --output "$destination" "$API_ROOT/releases/assets/$id"
   else
-    curl -fsS -H 'Accept: application/octet-stream' -H 'X-GitHub-Api-Version: 2022-11-28' --dump-header "$headers" --output "$destination" "$API_ROOT/releases/assets/$id"
+    curl -fsS --connect-timeout 10 --max-time 300 -H 'Accept: application/octet-stream' -H 'X-GitHub-Api-Version: 2022-11-28' --dump-header "$headers" --output "$destination" "$API_ROOT/releases/assets/$id"
   fi
   status="$(awk '/^HTTP\// { code=$2 } END { print code }' "$headers")"
   if [[ "$status" =~ ^30[12378]$ ]]; then
@@ -331,7 +331,7 @@ fetch_asset() {
       return 1
     fi
     # The bearer token is never sent to the signed CDN redirect.
-    curl -fsSL --proto '=https' --proto-redir '=https' "$location" -o "$destination"
+    curl -fsSL --connect-timeout 10 --max-time 300 --proto '=https' --proto-redir '=https' "$location" -o "$destination"
   elif [[ "$status" != 200 ]]; then
     printf 'Unexpected GitHub asset response: HTTP %s\n' "${status:-unknown}" >&2
     return 1
@@ -415,6 +415,16 @@ if [[ -d "$app_dir" && ! -L "$app_dir" && ! -L "$data_root" && -f "$marker_file"
   fi
 fi
 
+if [[ "$action" == check ]]; then
+  installed_tag="$(metadata_value tag || true)"
+  if [[ "$already_current" == true ]]; then
+    printf 'Rustovan %s (%s) is up to date and verified.\n' "$tag" "$asset_id"
+  else
+    printf 'Update available: installed=%s latest=%s (%s). Run rustovan update to install it.\n' "${installed_tag:-not installed}" "$tag" "$asset_id"
+  fi
+  exit 0
+fi
+
 if [[ "$already_current" == true ]]; then
   printf 'Rustovan %s (%s) is already installed and verified; no binary download needed.\n' "$tag" "$asset_id"
 else
@@ -470,6 +480,7 @@ else
   printf 'Installed Rustovan %s for %s.\n' "$tag" "$asset_id"
 fi
 
+
 if [[ -L "$command_dir" || ( -e "$command_dir" && ! -d "$command_dir" ) ]]; then
   printf 'Command directory is not a regular directory: %s\n' "$command_dir" >&2
   exit 1
@@ -517,4 +528,4 @@ else
   printf '  export PATH="$HOME/.local/bin:$PATH"\n'
 fi
 printf 'Then run: rustovan --help\n'
-printf 'To update later: bash install.sh update\nTo uninstall: bash install.sh uninstall\n'
+printf 'To check for updates: rustovan update --check\nTo update: rustovan update\nTo uninstall: rustovan uninstall\n'
