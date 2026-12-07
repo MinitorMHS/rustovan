@@ -1401,11 +1401,12 @@ fn hybrid_schedules_for_workers(cpu_worker_budget: usize) -> Vec<HybridSchedule>
         // A one-thread system has no valid split that gives both lanes a
         // worker. Keep the explicit Hybrid fallback available with one each.
         result_worker_counts.insert(1);
-    } else if cpu_worker_budget <= 16 {
+    } else if cpu_worker_budget <= 4 {
         result_worker_counts.extend(1..cpu_worker_budget);
     } else {
-        // Probe representative splits on larger machines while keeping the
-        // combined CPU worker count within the configured thread budget.
+        // Keep startup calibration bounded on ordinary and high-core systems.
+        // A handful of evenly spaced splits is enough to identify the broad
+        // CPU/GPU-result balance without running every split on every adapter.
         result_worker_counts.insert(1);
         result_worker_counts.insert(cpu_worker_budget.div_ceil(4));
         result_worker_counts.insert(cpu_worker_budget.div_ceil(2));
@@ -1598,6 +1599,7 @@ fn benchmark_cpu_workers_until(
             .try_for_each(|_| -> Result<()> {
                 let mut local_completed = 0u64;
                 while !stop.load(Ordering::Acquire)
+                    && !cfg.cancellation.load(Ordering::Acquire)
                     && deadline.is_none_or(|deadline| Instant::now() < deadline)
                 {
                     let candidate_index = next_candidate.fetch_add(1, Ordering::Relaxed);
@@ -1608,6 +1610,9 @@ fn benchmark_cpu_workers_until(
                 Ok(())
             })
     })?;
+    if cfg.cancellation.load(Ordering::Acquire) {
+        return Err(SearchCancelledError.into());
+    }
     Ok(completed.load(Ordering::Acquire))
 }
 
@@ -3646,6 +3651,25 @@ mod tests {
                 .iter()
                 .any(|schedule| schedule.cpu_workers == 1 && schedule.gpu_result_workers == 31)
         );
+
+        let sixteen_threads = hybrid_schedules_for_workers(16);
+        assert!(sixteen_threads.len() <= 5);
+        assert!(sixteen_threads.iter().all(|schedule| {
+            schedule.cpu_workers >= 1
+                && schedule.gpu_result_workers >= 1
+                && schedule.cpu_workers + schedule.gpu_result_workers == 16
+        }));
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn hybrid_cpu_calibration_worker_stops_when_cancelled() {
+        let cfg = config(WalletVersion::V4R2, 0, false, Some(100));
+        cfg.cancellation.store(true, Ordering::Release);
+        let pool = build_search_pool_with_threads(2).unwrap();
+        let error = benchmark_cpu_workers_until(&cfg, &pool, 2, 0, None, &AtomicBool::new(false))
+            .unwrap_err();
+        assert!(calibration_error_is_cancellation(&error));
     }
 
     #[cfg(feature = "gpu")]

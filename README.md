@@ -74,7 +74,10 @@ irm https://raw.githubusercontent.com/MinitorMHS/rustovan/main/install.ps1 | iex
 
 ### Verify the installation
 
-Open a new terminal so it picks up the updated `PATH`, then run:
+The installer adds its directory to your saved user `PATH`. On Windows it also
+updates the current PowerShell session. On Linux, macOS, and Termux, run the
+printed `export PATH=...` command to use Rustovan in the current shell, or open
+a new terminal. Then run:
 
 ``` sh
 rustovan --help

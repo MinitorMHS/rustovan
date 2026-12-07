@@ -238,13 +238,28 @@ impl Drop for GpuErrorScopes {
 /// failed. Keep polling until it completes, with a bounded overall wait so a
 /// genuinely stalled device cannot hang the process.
 #[cfg(feature = "gpu")]
-fn wait_for_gpu_work(device: &wgpu::Device, context: &str) -> Result<()> {
+fn wait_for_gpu_work(
+    device: &wgpu::Device,
+    context: &str,
+    cancellation: Option<&AtomicBool>,
+) -> Result<()> {
     const MAX_WAIT: Duration = Duration::from_secs(120);
+    const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
     let started = Instant::now();
     let mut reported_retry = false;
+    let mut reported_cancellation = false;
     loop {
-        match device.poll(wgpu::PollType::wait_indefinitely()) {
+        if cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)) && !reported_cancellation {
+            eprintln!(
+                "cancellation received; waiting for the active GPU dispatch to finish before wiping its buffers"
+            );
+            reported_cancellation = true;
+        }
+        match device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(POLL_INTERVAL),
+        }) {
             Ok(_) => return Ok(()),
             Err(wgpu::PollError::Timeout) if started.elapsed() < MAX_WAIT => {
                 if !reported_retry {
@@ -253,7 +268,6 @@ fn wait_for_gpu_work(device: &wgpu::Device, context: &str) -> Result<()> {
                     );
                     reported_retry = true;
                 }
-                std::thread::sleep(Duration::from_millis(10));
             }
             Err(wgpu::PollError::Timeout) => {
                 anyhow::bail!("{context}: GPU work did not complete within {MAX_WAIT:?}");
@@ -315,7 +329,8 @@ impl WipeReadbackOnDrop<'_> {
             encoder.clear_buffer(buffer, 0, None);
         }
         self.queue.submit(Some(encoder.finish()));
-        let poll_result = wait_for_gpu_work(self.device, "waiting for GPU PBKDF2 buffer wipe");
+        let poll_result =
+            wait_for_gpu_work(self.device, "waiting for GPU PBKDF2 buffer wipe", None);
         let scope_result = error_scopes.finish("GPU PBKDF2 buffer wipe failed");
         poll_result?;
         scope_result?;
@@ -531,7 +546,7 @@ impl GpuSeedEngine {
             compilation_options: Default::default(),
             cache: None,
         });
-        wait_for_gpu_work(&device, "waiting for GPU pipeline initialization")?;
+        wait_for_gpu_work(&device, "waiting for GPU pipeline initialization", None)?;
         setup_errors.finish("GPU pipeline initialization failed")?;
         Ok(Self {
             device,
@@ -711,7 +726,10 @@ impl GpuSeedEngine {
             if cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                 anyhow::bail!("GPU PBKDF2 batch cancelled");
             }
-            let batch_seeds = self.derive_batch_single(batch, passphrase)?;
+            let batch_seeds = self.derive_batch_single(batch, passphrase, cancellation)?;
+            if cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                anyhow::bail!("GPU PBKDF2 batch cancelled after the active dispatch completed");
+            }
             seeds.extend(batch_seeds.iter().copied());
         }
         Ok(seeds)
@@ -721,6 +739,7 @@ impl GpuSeedEngine {
         &self,
         mnemonics: &[Mnemonic],
         passphrase: &str,
+        cancellation: Option<&AtomicBool>,
     ) -> Result<Zeroizing<Vec<[u8; 64]>>> {
         if mnemonics.is_empty() {
             return Ok(Zeroizing::new(Vec::new()));
@@ -864,7 +883,7 @@ impl GpuSeedEngine {
         });
         // Track a pending map so the drop guard can cancel it on an early error.
         _readback_wiper.mapped = true;
-        wait_for_gpu_work(&self.device, "waiting for GPU PBKDF2")?;
+        wait_for_gpu_work(&self.device, "waiting for GPU PBKDF2", cancellation)?;
         rx.recv()
             .map_err(|_| anyhow!("GPU map callback dropped"))??;
         error_scopes.finish("GPU PBKDF2 batch failed")?;

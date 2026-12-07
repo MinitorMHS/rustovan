@@ -27,14 +27,16 @@ Usage: bash install.sh [install|update|uninstall|help]
 
 Install checks the latest stable GitHub release and installs or updates the
 matching binary. Uninstall removes only files and PATH entries managed by this
-installer. Run `rustovan --help` from a new terminal after installation.
+installer. After installation, run the printed PATH command in the current shell
+or open a new terminal, then run `rustovan --help`.
 
 The repository is private unless its owner makes it public. For a private
 repository, set RUSTOVAN_GITHUB_TOKEN (or GH_TOKEN/GITHUB_TOKEN) to a token with
 read access to releases. Never paste a token into this script or commit it.
 
-Install/update also requires GnuPG (`gpg`) to verify the signed checksum
-manifest against Rustovan's pinned release-key fingerprint.
+If GnuPG (`gpg`) is installed, the installer verifies the signed checksum
+manifest against Rustovan's pinned release-key fingerprint. Without it, the
+installer warns and continues with checksum-only verification.
 HELP
   exit 0
 fi
@@ -508,5 +510,11 @@ end'
 fi
 
 printf 'Global command installed: %s\n' "$command_path"
-printf 'Open a new terminal, then run: rustovan --help\n'
+printf 'This installer saved PATH for future shells. In this shell, run:\n'
+if [[ "${SHELL:-}" == */fish ]]; then
+  printf '  set -gx PATH "$HOME/.local/bin" $PATH\n'
+else
+  printf '  export PATH="$HOME/.local/bin:$PATH"\n'
+fi
+printf 'Then run: rustovan --help\n'
 printf 'To update later: bash install.sh update\nTo uninstall: bash install.sh uninstall\n'

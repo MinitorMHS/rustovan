@@ -751,8 +751,15 @@ impl OpenClSeedEngine {
         )?;
         Api::check(unsafe { (self.api.flush)(self.queue) }, "clFlush")?;
         let mut cancelled = false;
+        let mut cancellation_reported = false;
         loop {
             cancelled |= cancellation.load(Ordering::Acquire);
+            if cancelled && !cancellation_reported {
+                eprintln!(
+                    "cancellation received; waiting for the active OpenCL kernel to finish before wiping its buffers"
+                );
+                cancellation_reported = true;
+            }
             let mut status = 1i32;
             let status_code = unsafe {
                 (self.api.get_event_info)(

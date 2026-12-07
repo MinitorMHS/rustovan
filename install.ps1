@@ -406,7 +406,12 @@ try {
     $shimContent = "@echo off`r`nrem managed by rustovan installer`r`n`"%~dp0rustovan.exe`" %*`r`nexit /b %ERRORLEVEL%`r`n"
     Set-Content -LiteralPath $CommandShim -Value $shimContent -Encoding ASCII
     Write-Host "Global command installed: $CommandShim"
-    Write-Host 'Open a new terminal, then run: rustovan --help'
+    $currentPathParts = @($env:Path -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if (-not ($currentPathParts | Where-Object { $_.TrimEnd('\') -ieq $BinDirectory.TrimEnd('\') })) {
+        $env:Path = "$BinDirectory;$env:Path"
+    }
+    Write-Host 'PATH updated for this PowerShell session and saved for future sessions.'
+    Write-Host 'Run: rustovan --help'
     Write-Host 'To update later: .\install.ps1 update'
     Write-Host 'To uninstall: .\install.ps1 uninstall'
 } finally {
