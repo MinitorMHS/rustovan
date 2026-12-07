@@ -247,7 +247,6 @@ fn wait_for_gpu_work(
     const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
     let started = Instant::now();
-    let mut reported_retry = false;
     let mut reported_cancellation = false;
     loop {
         if cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)) && !reported_cancellation {
@@ -261,14 +260,10 @@ fn wait_for_gpu_work(
             timeout: Some(POLL_INTERVAL),
         }) {
             Ok(_) => return Ok(()),
-            Err(wgpu::PollError::Timeout) if started.elapsed() < MAX_WAIT => {
-                if !reported_retry {
-                    eprintln!(
-                        "GPU wait slice elapsed while {context}; continuing to wait for the submitted work"
-                    );
-                    reported_retry = true;
-                }
-            }
+            // A poll timeout only means this 100 ms slice elapsed. It is the
+            // expected polling path, so keep waiting without writing to stderr;
+            // repeated messages here corrupt the live progress display.
+            Err(wgpu::PollError::Timeout) if started.elapsed() < MAX_WAIT => {}
             Err(wgpu::PollError::Timeout) => {
                 anyhow::bail!("{context}: GPU work did not complete within {MAX_WAIT:?}");
             }

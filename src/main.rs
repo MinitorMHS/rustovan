@@ -991,9 +991,8 @@ fn unix_terminal_columns() -> Option<usize> {
 }
 
 fn render_live_status(line: &str, last_line_width: &mut usize) {
-    let padding = last_line_width.saturating_sub(line.len());
     *last_line_width = line.len();
-    eprint!("\r{line}{}", " ".repeat(padding));
+    eprint!("\r\x1b[2K{line}");
     let _ = std::io::stderr().flush();
 }
 
@@ -1001,7 +1000,7 @@ fn clear_progress_line(width: usize) {
     if width == 0 || !std::io::stderr().is_terminal() {
         return;
     }
-    eprint!("\r{}\r", " ".repeat(width));
+    eprint!("\r\x1b[2K");
     let _ = std::io::stderr().flush();
 }
 #[cfg(unix)]
